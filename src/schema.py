@@ -36,6 +36,11 @@ class DataDictionary:
     """
     columns: dict[str, Column] = field(default_factory=dict)
 
+    def __getitem__(self, col):
+        """
+        gets a specific column"""
+        return self.columns[col]
+
     def all_terms(self):
         return [
             f"{name}{term}"
@@ -62,10 +67,10 @@ def validate_term(term, dd):
     if col not in dd.columns:
         raise ValueError(f"unknown column: {col}")
     if lvl is None:
-        if dd.kind(col) != "numeric":
+        if not isinstance(dd[col], NumericColumn):
             raise ValueError(f"{col} is categorical; use '{col}==<level>'")
     else:
-        if dd.kind(col) != "categorical":
+        if not isinstance(dd[col], CategoricalColumn):
             raise ValueError(f"{col} is not categorical")
         if lvl not in map(str, dd.levels(col)):
             raise ValueError(f"{lvl} is not a level of {col}")
