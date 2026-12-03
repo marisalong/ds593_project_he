@@ -4,43 +4,37 @@ terms.py
 Allows the collaborator to select a column or indicator 
 instead of hardcoding
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 from enum import Enum
 import numpy as np
 
-
-class ColumnKind(Enum):
-    NUMERIC = "numeric"
-    CATEGORICAL = "categorical"
-
 @dataclass(frozen=True)
-class Column:
-    """
-    holds the data kind (numerical/categorical), 
-    levels (for categorical only),
-    and then min/max (for numeric only)
-    """
-    kind: ColumnKind
-    levels: tuple = ()
-    bounds: Optional[tuple] = None 
-    # TODO: calulate per-column sensitivity and hold it here for future
+class NumericColumn:
+    bounds: tuple[float, float]
+    # sensitivity: Optional[float] = None # TODO: implement for phase 2
 
     @property
     def terms(self):
-        if self.kind == ColumnKind.NUMERIC:
-            return [""]
-        return [f"=={lvl}" for lvl in self.levels]
+        return [""]
 
+@dataclass(frozen=True)
+class CategoricalColumn:
+    levels: tuple
+    # sensitivity: Optional[float] = None # TODO: implement for phase 2
+
+    @property
+    def terms(self):
+        return [f"=={lvl}" for lvl in self.levels]
+    
+Column = NumericColumn | CategoricalColumn
+
+@dataclass
 class DataDictionary:
     """
     for each column, understand the kind, level/bounds
     """
-    def __init__(self, columns):
-        self.columns = dict(columns)
-
-    def kind(self, col):
-        return self.columns[col].kind
+    columns: dict[str, Column] = field(default_factory=dict)
 
     def all_terms(self):
         return [
