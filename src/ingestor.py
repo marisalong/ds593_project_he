@@ -82,8 +82,9 @@ def download_and_clean_ascincome(states, year, horizon, features, min_age, weigh
 
     output_columns = features + ["income_over_50k"] + [f"{c}_missing" for c in features]
     if weighted_columns:
-        output_columns = output_columns + [f"{c}_weighted_sum" for c in features] + [
-            f"{c}_weight" for c in features]
+        weighted_features = set(features) - {"PWGTP", "PINCP"} 
+        output_columns = output_columns + [f"{c}_weighted_sum" for c in weighted_features] + [
+            f"{c}_weight" for c in weighted_features]
     
     cleaned = data[output_columns].reset_index(drop=True)
 
