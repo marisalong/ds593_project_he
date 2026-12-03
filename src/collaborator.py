@@ -8,6 +8,10 @@ import operations as op
 
 
 class Collaborator:
+    """
+    Class defining the collaborator, 
+    who will run a query on homomorphically encrypted data
+    """
     def __init__(self, public_context, data_dict):
         self.context = ts.context_from(public_context)
         assert not self.context.has_secret_key(), "researcher must not hold the secret key"
@@ -40,6 +44,11 @@ class Collaborator:
         return total
 
     def compute(self, package, query):
+        """
+        Compute the sum and dot products
+        Returns a dictionary with 
+        stats holding the sums and dot products
+        query holding the query"""
         op.validate_query(query, self.data_dict)
         sums, dots = op.OPS[query.op].requests(query, self.data_dict)
         needed = op.required_terms(query, self.data_dict)
@@ -53,4 +62,4 @@ class Collaborator:
             stats[f"sum[{t}]"] = self._sum(cols[t]).serialize()
         for a, b in dots:
             stats[f"dot[{a},{b}]"] = self._dot(cols[a], cols[b]).serialize()
-        return {"stats": stats, "recipe": query.to_dict()}
+        return {"stats": stats, "query": query.to_dict()}

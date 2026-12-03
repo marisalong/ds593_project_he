@@ -4,8 +4,6 @@ data_owner.py
 import pandas as pd
 import tenseal as ts
 
-# import manual configurations 
-import config as config
 import operations as op
 import schema as sch
 
@@ -60,8 +58,7 @@ class DataOwner:
         Tier 1: query=None encrypts every term. - Only this for now
         Tier 2: only what the query needs.
         """
-        terms = self.data_dict.all_terms() 
-        # if query is None else op.required_terms(query, self.data_dict)
+        terms = self.data_dict.all_terms() if query is None else op.required_terms(query, self.data_dict)
         n = len(df)
         columns = {}
         for term in terms:
@@ -76,17 +73,19 @@ class DataOwner:
         """
         Decrypt the returned values
         """
+        # stats = encrypted_stats['stats']
         return {k: ts.ckks_vector_from(self.context, b).decrypt()[0]
                 for k, b in encrypted_stats.items()}
 
     def finalize_result(self, result, n):
         """
         result = {"stats": {...ciphertexts}, "recipe": query dict}.
-        The recipe is only ever parsed into a Query and validated against the
+        The query is only ever parsed into a Query and validated against the
         op library
         no collaborator-supplied code is executed.
         """
-        q = op.Query.from_dict(result["recipe"])
+        q = op.Query.from_dict(result["query"])
         op.validate_query(q, self.data_dict)
         stats = self.decrypt(result["stats"])
-        return pd.DataFrame(op.OPS[q.op].finalize(q, self.data_dict, stats, n), columns=sch.COLS)
+        # For each operation, there is a different "finalize" step that performs any post-processing.
+        return pd.DataFrame(op.OPS[q.op].finalize(q, self.data_dict, stats, n), columns=["query", "target", "group", 'level', 'value'])
