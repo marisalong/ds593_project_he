@@ -28,7 +28,7 @@ class Measure:
                 self._stop.wait(self.interval)
             except psutil.Error as e:
                 print(f'Error Occurred: {e}')
-                continue
+                break
 
     def __enter__(self):
         self.base_rss = self.peak_rss = self.process.memory_info().rss
