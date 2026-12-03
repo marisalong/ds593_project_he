@@ -8,9 +8,10 @@ import operations as op
 
 
 class Collaborator:
-    def __init__(self, public_context):
+    def __init__(self, public_context, data_dict):
         self.context = ts.context_from(public_context)
         assert not self.context.has_secret_key(), "researcher must not hold the secret key"
+        self.data_dict = data_dict
 
     # def _load(self, package):
     #     return {
@@ -18,8 +19,8 @@ class Collaborator:
     #         for name, chunks in package["columns"].items()
         # }
     def make_query(self, **spec):
-        q = Query(**spec)
-        op.validate_query(q, self.dd)
+        q = op.Query(**spec)
+        op.validate_query(q, self.data_dict)
         return q
 
     @staticmethod
@@ -30,7 +31,7 @@ class Collaborator:
         return total.sum()
 
     # TODO: figure out how to document that this shouldn't be available 
-    # for the simply additive HE
+    # for the simply adata_dictitive HE
     @staticmethod
     def _dot(a_chunks, b_chunks):
         total = a_chunks[0].dot(b_chunks[0])
@@ -39,9 +40,9 @@ class Collaborator:
         return total
 
     def compute(self, package, query):
-        op.validate_query(query, self.dd)
-        sums, dots = op.OPS[query.op].requests(query, self.dd)
-        needed = op.required_terms(query, self.dd)
+        op.validate_query(query, self.data_dict)
+        sums, dots = op.OPS[query.op].requests(query, self.data_dict)
+        needed = op.required_terms(query, self.data_dict)
         missing = [t for t in needed if t not in package["columns"]]
         if missing:
             raise KeyError(f"package is missing terms required by the query: {missing}")
