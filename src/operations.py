@@ -36,11 +36,18 @@ class MeanOp:
     @staticmethod
     def validate(q, dd):
         sch.validate_term(q.target, dd)
-        if q.by is not None and dd.kind(q.by) != "categorical":
-            raise ValueError("'by' must be a categorical column")
+        if q.by is not None:
+            if not isinstance(dd[q.by], sch.CategoricalColumn):
+                raise ValueError("'by' must be a categorical column")
 
     @staticmethod
     def requests(q, dd):
+        """
+        Checks the collaborator query to see if it is 
+        made up of sums or dot products
+        Returns a list of sums to be calculated and dot products
+        to be calculated
+        """
         sums, dots = [], []
         for g in sch._group_terms(q, dd):
             if g is None:
@@ -141,5 +148,9 @@ def validate_query(q, dd):
     OPS[q.op].validate(q, dd)
 
 def required_terms(q, dd):
+    """
+    Returns the fields that are required to perform the
+    requested query
+    """
     sums, dots = OPS[q.op].requests(q, dd)
     return list(dict.fromkeys(sums + [t for pair in dots for t in pair]))
