@@ -10,6 +10,7 @@ from schema import DataDictionary, CategoricalColumn, NumericColumn
 from ingestor import download_and_clean_ascincome
 import data_owner as do
 import collaborator as colab
+from metrics import Measure
 
 CATEGORY_DOMAINS = {
     "INCOME_BRACKET": [0, 1],          # 0: <= $50k, 1: > $50k
@@ -55,14 +56,17 @@ def run_plain(df, q, dd):
     op.validate_query(q, dd)
     return pd.DataFrame(op.OPS[q.op].plain(q, dd, df), columns=["query", "target", "group", 'level', 'value'])
 
-def run_fhe(df, q, dd, verbose=False):
+def run_fhe(df, queries, dd, verbose=False):
     """
     Runs fully homomorphic encryption experiment
     """
+    costs = {}
     # Initialize the data owner
     data_owner = do.DataOwner(dd)
     # Generate public context so that we can give it to the collaborator
-    public_context = data_owner.public_context()
+    with Measure('context_generation') as m:
+        public_context = data_owner.public_context()
+    costs.update(m.summary())
     # Initialize the collaborator
     collaborator = colab.Collaborator(public_context, dd)
     ## TODO: turn this into a loop later to do multiple queries
@@ -78,27 +82,26 @@ def run_fhe(df, q, dd, verbose=False):
     # data_owner.validate_query()
 
     # encrypt the query:
-    encrypted_package = data_owner.package(df, q)
+    with Measure('encryption') as m:
+        encrypted_package = data_owner.package(df, q)
+    costs.update(m.summary())
     if verbose:
         print('Encrypted Package')
 
     # sends to collaborator (right now, running on the same server)
-    encrypted_response = collaborator.compute(encrypted_package, q)
-    encrypted_stats = encrypted_response['stats']
-    finalize_query = encrypted_response['query']
+    with Measure('computation_under_fhe') as m:
+        encrypted_response = collaborator.compute(encrypted_package, q)
+    costs.update(m.summary())
     if verbose:
         print('Stats Calculated with FHE')
 
     # sends back to the data owner for decryption and post-processing
     # (right now, running on the same server)
-    decrypted_stats = data_owner.decrypt(encrypted_stats)
-    if verbose:
-        print('Decrypted stats')
-        print(decrypted_stats)
-
     # finalize the result by pefroming any finishing operations
-    result = data_owner.finalize_result(encrypted_response, len(df))
-    return result
+    with Measure('decrypt_and_finalize') as m:
+        result = data_owner.finalize_result(encrypted_response, len(df))
+    costs.update(m.summary())
+    return costs, result
 
 
 def test1():
@@ -120,13 +123,18 @@ def test1():
 
     # test with query for Mean PINCP
     q = op.Query(op="mean", target="PINCP")
-    features_raw = run_plain(df_sampled, q, DATA_DICT)
+    with Measure('plaintext_pipeline') as m:
+        features_raw = run_plain(df_sampled, q, DATA_DICT)
     print("RAW")
     print(features_raw)
+    print(m.summary())
 
     # test fhe with Mean PINCP
-    result = run_fhe(df_sampled, q, DATA_DICT, verbose=True)
+    with Measure('FHE_pipeline') as m:
+        query_costs, result = run_fhe(df_sampled, q, DATA_DICT, verbose=True)
+    print(m.summary())
     print(result)
+    print(query_costs)
 
 if __name__ == "__main__":
     test1()

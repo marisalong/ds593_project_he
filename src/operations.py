@@ -28,6 +28,19 @@ class Query:
     def to_dict(self):
         return {k: v for k, v in asdict(self).items() if v is not None}
 
+    def query_name(self):
+        """
+        get the name of a query
+        """
+        name = self.op
+        if self.target:
+            name = name + f'_of-{self.target}'
+        if self.x and self.y:
+            name = name + f'_of-{self.x}-and-{self.y}'
+        if self.by:
+            name = name + f'_by-{self.by}'
+        return name
+
     @staticmethod
     def from_dict(d):
         return Query(**d)
