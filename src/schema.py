@@ -6,8 +6,13 @@ instead of hardcoding
 """
 from dataclasses import dataclass
 from typing import Optional
+from enum import Enum
 import numpy as np
 
+
+class ColumnKind(Enum):
+    NUMERIC = "numeric"
+    CATEGORICAL = "categorical"
 
 @dataclass(frozen=True)
 class Column:
@@ -16,9 +21,16 @@ class Column:
     levels (for categorical only),
     and then min/max (for numeric only)
     """
-    kind: str
+    kind: ColumnKind
     levels: tuple = ()
     bounds: Optional[tuple] = None 
+    # TODO: calulate per-column sensitivity and hold it here for future
+
+    @property
+    def terms(self):
+        if self.kind == ColumnKind.NUMERIC:
+            return [""]
+        return [f"=={lvl}" for lvl in self.levels]
 
 class DataDictionary:
     """
@@ -30,30 +42,12 @@ class DataDictionary:
     def kind(self, col):
         return self.columns[col].kind
 
-    def levels(self, col):
-        return self.columns[col].levels
-
     def all_terms(self):
-        terms = []
-        for name, c in self.columns.items():
-            if c.kind == "numeric":
-                terms.append(name)
-            else:
-                terms += [f"{name}=={lvl}" for lvl in c.levels]
-        return terms
-
-# placeholder for now, there should be a data dictionary describing 
-# everything that the dataset has to offer 
-# TODO: can we autogen it so that it isn't so bound?
-ACS_DICTIONARY = DataDictionary({
-    "AGEP": Column("numeric", bounds=(0, 99)),
-    "WKHP": Column("numeric", bounds=(0, 99)),
-    "PINCP": Column("numeric", bounds=(-20_000, 2_000_000)),
-    "INCOME_BRACKET": Column("categorical", levels=(0, 1)),
-    "SEX": Column("categorical", levels=(1, 2)),
-    "MAR": Column("categorical", levels=(1, 2, 3, 4, 5)),
-})
-
+        return [
+            f"{name}{term}"
+            for name, col in self.columns.items()
+            for term in col.terms
+        ]
 
 def parse_term(term):
     if "==" in term:
