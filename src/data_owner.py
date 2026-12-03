@@ -1,6 +1,6 @@
 """
 data_owner.py
-""""
+"""
 import pandas as pd
 import tenseal as ts
 
