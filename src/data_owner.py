@@ -1,6 +1,7 @@
 """
 data_owner.py
 """
+import numpy as np
 import pandas as pd
 import tenseal as ts
 
@@ -63,6 +64,10 @@ class DataOwner:
         columns = {}
         for term in terms:
             values = sch.term_values(df, term)
+            # Zero-pad to a multiple of `slots` so every chunk has the same size:
+            # the collaborator adds chunks element-wise, which fails on a shorter
+            # last chunk (n > slots). Zeros don't change sums or dot products.
+            values = np.pad(values, (0, -n % self.slots))
             columns[term] = [
                 ts.ckks_vector(self.context, values[i:i + self.slots].tolist()).serialize()
                 for i in range(0, n, self.slots)

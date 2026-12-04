@@ -41,6 +41,17 @@ class DataDictionary:
         gets a specific column"""
         return self.columns[col]
 
+    def levels(self, col):
+        """Levels of a categorical column."""
+        column = self.columns[col]
+        if not isinstance(column, CategoricalColumn):
+            raise ValueError(f"{col} is not categorical")
+        return column.levels
+
+    def kind(self, col):
+        """'categorical' or 'numeric'."""
+        return "categorical" if isinstance(self.columns[col], CategoricalColumn) else "numeric"
+
     def all_terms(self):
         return [
             f"{name}{term}"
