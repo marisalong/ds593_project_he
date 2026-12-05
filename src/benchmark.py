@@ -19,25 +19,40 @@ sys.path.insert(0, str(SRC_DIR))
 import collaborator as colab  # noqa: E402
 import data_owner as do  # noqa: E402
 import operations as op  # noqa: E402
-from experiments import DATA_DICT, run_plain  # noqa: E402
+from backends import CKKSBackend, PaillierBackend  # noqa: E402
+from experiments import DATA_DICT, run_plaintext  # noqa: E402
 from ingestor import download_and_clean_ascincome  # noqa: E402
-from metrics import Measure, package_nbytes  # noqa: E402
+from metrics import Measure  # noqa: E402
 
 RESULT_COLS = ["query", "target", "group", "level"]
 
 """ Variants """
-# A: CKKS where the collaborator computes ciphertext x ciphertext products (dot).
-# Add B (sum-only CKKS) and Paillier here once they exist.
+# backend      - encryption scheme class (backends.py) and its constructor kwargs
+# backend_type - name the Collaborator uses to load the public context
+# server_dots  - True: collaborator multiplies ciphertexts (dot products)
+#                False: owner precomputes products before encryption, collaborator only adds
+# max_rows     - skip larger row counts (Paillier encrypts one value per ciphertext: slow)
+CKKS_PARAMS = {
+    "poly_modulus_degree": 8192,
+    "coeff_mod_bit_sizes": (60, 40, 40, 60),
+    "global_scale": 2 ** 40,
+    "batched": True,
+}
 VARIANTS = {
     "A": {
         "description": "CKKS, collaborator computes sums and ciphertext dot products",
-        "owner": do.DataOwner,
-        "collab": colab.Collaborator,
-        "owner_kwargs": {
-            "poly_modulus_degree": 8192,
-            "coeff_mod_bit_sizes": (60, 40, 40, 60),
-            "global_scale": 2 ** 40,
-        },
+        "backend": CKKSBackend, "backend_kwargs": CKKS_PARAMS,
+        "backend_type": "ckks", "server_dots": True, "max_rows": None,
+    },
+    "B": {
+        "description": "CKKS, owner precomputes products, collaborator only sums",
+        "backend": CKKSBackend, "backend_kwargs": CKKS_PARAMS,
+        "backend_type": "ckks", "server_dots": False, "max_rows": None,
+    },
+    "paillier": {
+        "description": "Paillier (additive only), owner precomputes products",
+        "backend": PaillierBackend, "backend_kwargs": {"key_length": 2048, "decimals": 3},
+        "backend_type": "paillier", "server_dots": False, "max_rows": 1_000,
     },
 }
 
@@ -80,6 +95,23 @@ def _stage(record, m):
             record[f"{stage}_{k}"] = v
 
 
+def ct_nbytes(ct):
+    """
+    Size of one serialised ciphertext.
+    CKKS: bytes. Paillier: (ciphertext_int, exponent) tuple -> bytes of the integer.
+    """
+    if isinstance(ct, (bytes, bytearray)):
+        return len(ct)
+    if isinstance(ct, tuple):
+        c, _exponent = ct
+        return (int(c).bit_length() + 7) // 8
+    raise TypeError(f"unknown ciphertext type: {type(ct)}")
+
+
+def package_nbytes(package):
+    return sum(ct_nbytes(ct) for chunks in package["columns"].values() for ct in chunks)
+
+
 def _errors(raw, he):
     merged = raw.merge(he, on=RESULT_COLS, suffixes=("_raw", "_he"), how="outer")
     merged["abs_err"] = (merged["value_raw"] - merged["value_he"]).abs()
@@ -91,7 +123,7 @@ def run_raw(df, qname, q, dd):
     """Plaintext baseline: same query, no encryption."""
     record = {"variant": "raw", "n_rows": len(df), "query": qname, "op": q.op}
     with Measure("plain") as m:
-        result = run_plain(df, q, dd)
+        result = run_plaintext(df, q, dd)
     _stage(record, m)
     record["total_latency_s"] = m.seconds
     record["plain_bytes"] = len(op.required_terms(q, dd)) * len(df) * 8
@@ -104,22 +136,25 @@ def run_variant(df, qname, q, dd, vname, variant, raw_result):
     init -> encrypt -> compute -> decrypt -> finalize.
     """
     n = len(df)
-    record = {"variant": vname, "n_rows": n, "query": qname, "op": q.op}
-    record.update({f"param_{k}": str(v) for k, v in variant["owner_kwargs"].items()})
+    record = {"variant": vname, "n_rows": n, "query": qname, "op": q.op,
+              "scheme": variant["backend_type"], "server_dots": variant["server_dots"]}
+    record.update({f"param_{k}": str(v) for k, v in variant["backend_kwargs"].items()})
 
     # Data owner: key generation + public context for the collaborator
     with Measure("init") as m:
-        owner = variant["owner"](dd, **variant["owner_kwargs"])
+        backend = variant["backend"](**variant["backend_kwargs"])
+        owner = do.DataOwner(dd, backend, server_dots=variant["server_dots"])
         public_context = owner.public_context()
-        collab = variant["collab"](public_context, dd)
+        collab = colab.Collaborator(public_context, dd, variant["backend_type"],
+                                    server_dots=variant["server_dots"])
     _stage(record, m)
     record["public_context_bytes"] = len(public_context)
-    if hasattr(owner, "context") and hasattr(owner.context, "serialize"):
+    if variant["backend_type"] == "ckks":
         # Galois keys (needed for rotations in .sum()/.dot()) dominate the CKKS context;
         # this isolates their share. (save_secret_key=True is NOT comparable: TenSEAL
         # then omits the evaluation keys since they can be regenerated from the secret.)
         record["public_context_no_galois_bytes"] = len(
-            owner.context.serialize(save_secret_key=False, save_galois_keys=False))
+            backend.context.serialize(save_secret_key=False, save_galois_keys=False))
         record["galois_keys_bytes"] = (record["public_context_bytes"]
                                        - record["public_context_no_galois_bytes"])
 
@@ -139,7 +174,7 @@ def run_variant(df, qname, q, dd, vname, variant, raw_result):
         response = collab.compute(package, q)
     _stage(record, m)
     record["n_output_ct"] = len(response["stats"])
-    record["output_ct_bytes"] = sum(len(b) for b in response["stats"].values())
+    record["output_ct_bytes"] = sum(ct_nbytes(b) for b in response["stats"].values())
 
     # Data owner: decrypt
     with Measure("decrypt") as m:
@@ -150,7 +185,7 @@ def run_variant(df, qname, q, dd, vname, variant, raw_result):
     with Measure("finalize") as m:
         fq = op.Query.from_dict(response["query"])
         op.validate_query(fq, dd)
-        rows = op.OPS[fq.op].finalize(fq, dd, stats, n)
+        rows = op.OPS[fq.op].finalize(fq, dd, stats, n, owner.server_dots)
         he_result = pd.DataFrame(rows, columns=RESULT_COLS + ["value"])
     _stage(record, m)
 
@@ -197,6 +232,14 @@ def benchmark(df, variants, row_counts, queries, repeats, seed, dd=DATA_DICT, ve
                     continue
 
                 for vname in variants:
+                    max_rows = VARIANTS[vname]["max_rows"]
+                    if max_rows is not None and n > max_rows:
+                        if rep == 0 and verbose:
+                            print(f"[{vname:>8}] n={n:>6} {qname:<25} skipped (max_rows={max_rows})")
+                        records.append({**base, "variant": vname, "n_rows": n, "query": qname,
+                                        "op": q.op, "status": "skipped",
+                                        "error": f"n_rows > max_rows ({max_rows})"})
+                        continue
                     gc.collect()
                     t0 = time.perf_counter()
                     try:
@@ -213,7 +256,7 @@ def benchmark(df, variants, row_counts, queries, repeats, seed, dd=DATA_DICT, ve
                             traceback.print_exc()
                     records.append({**base, **rec})
                     if verbose:
-                        print(f"[{vname:>3}] n={n:>6} rep={rep} {qname:<25} "
+                        print(f"[{vname:>8}] n={n:>6} rep={rep} {qname:<25} "
                               f"{rec['status']:<4} {time.perf_counter() - t0:7.2f}s "
                               f"rel_err={rec.get('max_rel_err', float('nan')):.2e}")
 
@@ -224,7 +267,9 @@ def benchmark(df, variants, row_counts, queries, repeats, seed, dd=DATA_DICT, ve
 
 def main():
     parser = argparse.ArgumentParser(description="Benchmark HE variants vs. plaintext.")
-    parser.add_argument("--variants", nargs="+", default=["A"], choices=sorted(VARIANTS))
+    parser.add_argument("--variants", nargs="+", default=list(VARIANTS), choices=list(VARIANTS))
+    parser.add_argument("--paillier-max-rows", type=int, default=VARIANTS["paillier"]["max_rows"],
+                        help="largest row count to run Paillier on (slow: one ciphertext per value)")
     parser.add_argument("--rows", nargs="+", type=int, default=[1_000, 5_000, 10_000])
     parser.add_argument("--queries", nargs="+", default=list(QUERIES), choices=list(QUERIES))
     parser.add_argument("--repeats", type=int, default=3)
@@ -236,6 +281,7 @@ def main():
     parser.add_argument("--out-dir", default=str(REPO_ROOT / "results"))
     parser.add_argument("--tag", default="", help="suffix for the output file names")
     args = parser.parse_args()
+    VARIANTS["paillier"]["max_rows"] = args.paillier_max_rows
 
     df = load_data(args.states, args.year)
     print(f"Loaded {len(df):,} rows ({', '.join(args.states)} {args.year})")
@@ -259,7 +305,7 @@ def main():
     values.to_csv(values_path, index=False)
 
     print(f"\nWrote {results_path}\nWrote {values_path}")
-    failed = results[results["status"] != "ok"]
+    failed = results[results["status"] == "fail"]
     if len(failed):
         print(f"\n{len(failed)} failed runs:")
         print(failed[["variant", "n_rows", "query", "error"]].drop_duplicates(
