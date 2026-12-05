@@ -21,7 +21,7 @@ class CKKSBackend:
     supports_server_dots = True
 
     def __init__(self, poly_modulus_degree=8192, coeff_mod_bit_sizes=(60, 40, 40, 60),
-                 global_scale=2 ** 40):
+                 global_scale=2 ** 40, batched=True):
         self.context = ts.context(
             ts.SCHEME_TYPE.CKKS,
             poly_modulus_degree=poly_modulus_degree,
@@ -30,24 +30,31 @@ class CKKSBackend:
         self.context.global_scale = global_scale
         self.context.generate_galois_keys()  # for rotations
         self.slots = poly_modulus_degree // 2
+        self.batched = batched
 
     def public_context(self):
         return self.context.serialize(save_secret_key=False)
 
     def encrypt_column(self, values):
         """One packed ciphertext per `slots` rows."""
+        if self.batched:
+            return [
+                ts.ckks_vector(self.context, values[i:i + self.slots].tolist()).serialize()
+                for i in range(0, len(values), self.slots)
+            ]
         return [
-            ts.ckks_vector(self.context, values[i:i + self.slots].tolist()).serialize()
-            for i in range(0, len(values), self.slots)
+            ts.ckks_vector(self.context, [float(v)]).serialize()
+            for v in values
         ]
 
-    def load_columns(self, context):
-        cols = {t: [ts.ckks_vector_from(context, b) for b in package["columns"][t]]
-                        for t in needed}
-
     def decrypt(self, encrypted_stats):
+        # if self.batched:
         return {k: ts.ckks_vector_from(self.context, b).decrypt()[0]
                 for k, b in encrypted_stats.items()}
+        # return { k: [
+        #         ts.ckks_vector_from(self.context, b).decrypt()[0]
+        #         for b in ciphertexts
+        #     ] for k, ciphertexts in encrypted_stats.items()}
 
 
 ## TODO: add implementation
@@ -60,11 +67,6 @@ class PaillierBackend:
       - the server may only add ciphertexts, so supports_server_dots is False
 
     Ciphertexts are serialised as (ciphertext_int, exponent) tuples.
-
-    gmpy2: phe decides at import time whether to use it, so it cannot be
-    toggled per instance. `use_gmpy2` declares what you EXPECT; the
-    constructor fails if the environment disagrees. Run the with/without
-    experiments in separate processes (gmpy2 installed / not installed).
     """
     scheme = "paillier"
     supports_server_dots = False
