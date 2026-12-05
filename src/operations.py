@@ -82,7 +82,7 @@ class MeanOp:
                 raise ValueError("'by' must be a categorical column")
 
     @staticmethod
-    def requests(q, dd):
+    def requests(q, dd, server_dots=False):
         """
         Checks the collaborator query to see if it is 
         made up of sums or dot products
@@ -96,10 +96,13 @@ class MeanOp:
             else:
                 sums.append(g)
                 dots.append((q.target, g))
+        if server_dots:
+            return sums, dots
         return sums, dots
 
     @staticmethod
-    def finalize(q, dd, stats, n, dot=None):
+    def finalize(q, dd, stats, n, server_dots=False):
+        dot = _baseline_dot(stats) if server_dots else _client_dot(stats)
         rows = []
         for g in sch._group_terms(q, dd):
             gv, lvl = sch._group_label(q, g)
@@ -133,11 +136,12 @@ class CountOp:
             raise ValueError("'by' must be a categorical column")
 
     @staticmethod
-    def requests(q, dd):
+    def requests(q, dd, server_dots=False):
         return [g for g in sch._group_terms(q, dd) if g is not None], []
 
     @staticmethod
-    def finalize(q, dd, stats, n, dot=None):
+    def finalize(q, dd, stats, n, server_dots=False):
+        dot = _baseline_dot(stats) if server_dots else _client_dot(stats)
         rows = []
         for g in sch._group_terms(q, dd):
             gv, lvl = sch._group_label(q, g)
@@ -161,12 +165,14 @@ class CorrOp:
         sch.validate_term(q.y, dd)
 
     @staticmethod
-    def requests(q, dd):
-        return [q.x, q.y], list(dict.fromkeys([(q.x, q.x), (q.y, q.y), (q.x, q.y)]))
-
+    def requests(q, dd, server_dots=False):
+        if server_dots:
+            return [q.x, q.y], list(dict.fromkeys([(q.x, q.x), (q.y, q.y), (q.x, q.y)]))
+        return [q.x, q.y], []
+    
     @staticmethod
-    def finalize(q, dd, stats, n, dot=None):
-            dot = dot or _baseline_dot(stats)
+    def finalize(q, dd, stats, n, server_dots=False):
+            dot = _baseline_dot(stats) if server_dots else _client_dot(stats)
             # Constant columns / empty-or-full indicators have no defined correlation.
             for t in (q.x, q.y):
                 if sch.parse_term(t)[1] is not None and round(stats[f"sum[{t}]"]) in (0, n):
