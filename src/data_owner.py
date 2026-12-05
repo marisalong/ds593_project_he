@@ -15,17 +15,13 @@ class DataOwner:
     """
     def __init__(self, data_dict, backend, server_dots=True):
         self.data_dict = data_dict
-        self.encryption_scheme = backend
+        self.backend = backend
         self.server_dots = server_dots
-        if server_dots and not backend.supports_server_dots:
+        if self.server_dots and not backend.supports_server_dots:
             raise ValueError(
                 f"{backend.scheme} cannot multiply ciphertexts; "
             )
 
-    @property
-    def server_dots(self):
-        return self.server_dots
-    
     def public_context(self):
             return self.backend.public_context()
 

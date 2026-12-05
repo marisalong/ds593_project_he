@@ -10,7 +10,6 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 import schema as sch
-from config.baseline import Config, get_config
 
 PRODUCT_SEP = "*"
 
@@ -98,7 +97,7 @@ class MeanOp:
                 dots.append((q.target, g))
         if server_dots:
             return sums, dots
-        return sums, dots
+        return sums, []
 
     @staticmethod
     def finalize(q, dd, stats, n, server_dots=False):
@@ -187,7 +186,10 @@ class CorrOp:
         y = pd.Series(sch.term_values(df, q.y))
         return [("corr", f"{q.x}~{q.y}", "ALL", "ALL", x.corr(y))]
 
-OPS = {"mean": MeanOp, "count": CountOp, "corr": CorrOp}
+class StdOp:
+    pass
+
+OPS = {"mean": MeanOp, "count": CountOp, "corr": CorrOp, "std": StdOp}
 
 def validate_query(q, dd):
     if q.op not in OPS:
@@ -202,7 +204,3 @@ def required_terms(q, dd):
     sums, dots = OPS[q.op].requests(q, dd)
     return list(dict.fromkeys(sums + [t for pair in dots for t in pair]))
 
-
-# def finalize(q, dd, stats, n, server_dots=True):
-    dot = _baseline_dot(stats) if server_dots else _client_dot(stats)
-    return OPS[q.op].finalize(q, dd, stats, n, dot=dot)

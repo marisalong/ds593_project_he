@@ -14,7 +14,7 @@ class Collaborator:
     Class defining the collaborator, 
     who will run a query on homomorphically encrypted data
     """
-    def __init__(self, public_context, backend_type, data_dict, server_dots=True):
+    def __init__(self, public_context, data_dict, backend_type, server_dots=True):
         self.backend_type = backend_type
         self.context = self.load_public_context(public_context)
         self.data_dict = data_dict
@@ -24,7 +24,6 @@ class Collaborator:
                 f"{self.backend_type} cannot multiply ciphertexts; "
             )
         
-
     def load_public_context(self, public_context):
         """Load public context (for the collaborator)"""
         if self.backend_type == "paillier":
@@ -91,7 +90,7 @@ class Collaborator:
         query holding the query"""
         op.validate_query(query, self.data_dict)
         sums, dots = op.OPS[query.op].requests(query, self.data_dict, self.server_dots)
-        needed = op.required_terms(query, self.data_dict)
+        needed = list(dict.fromkeys(sums + [t for pair in dots for t in pair]))
         missing = [t for t in needed if t not in package["columns"]]
         if missing:
             raise KeyError(f"package is missing terms required by the query: {missing}")
