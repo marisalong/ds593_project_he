@@ -4,9 +4,6 @@ config.py
 Holds configurations for the he pipeline
 
 """
-# TODO: we can chnage this to use pydantic or dataclasses for enforcement
-
-# I also think we need to explain better what these variables mean
 
 # Categorical variables and how they should be encoded
 CATEGORY_DOMAINS = {
