@@ -14,6 +14,23 @@ def preprocess():
     Preprocess by dropping columns with missing values and removing columns not used in aggregation
     """
 
+def validate_prepared(df, category_domains, target):
+    """
+    This method ensures that the dataframe has been adequately
+    preprocessed for the HE pipeline
+    """
+    for category in category_domains:
+        if category not in df.columns:
+            raise IndexError(f'{category} not found in the dataframe columns.')
+    if target not in df.columns:
+        raise IndexError(f'{category} not found in the dataframe columns.')
+    if df.isna().values.any():
+        raise ValueError('dataframe contains nan values')
+    if not all(pd.api.types.is_numeric_dtype(dtype) for dtype in df.dtypes):
+        raise TypeError(f'dataframe contains non-numeric values.')
+    out = df[category_domains + [target]].copy()
+    return out.reset_index(drop=True)
+
 def clean_rows(data, features, min_age=0):
     """
     """

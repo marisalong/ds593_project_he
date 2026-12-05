@@ -7,44 +7,27 @@ import tenseal as ts
 import operations as op
 import schema as sch
 
-
-# TODO: move somewhere else? to ingestor?
-def validate_prepared(df, category_domains, target):
-    """
-    This method ensures that the dataframe has been adequately
-    preprocessed for the HE pipeline
-    """
-    for category in category_domains:
-        if category not in df.columns:
-            raise IndexError(f'{category} not found in the dataframe columns.')
-    if target not in df.columns:
-        raise IndexError(f'{category} not found in the dataframe columns.')
-    if df.isna().values.any():
-        raise ValueError('dataframe contains nan values')
-    if not all(pd.api.types.is_numeric_dtype(dtype) for dtype in df.dtypes):
-        raise TypeError(f'dataframe contains non-numeric values.')
-    out = df[category_domains + [target]].copy()
-    return out.reset_index(drop=True)
-
 class DataOwner:
     """
     Class represeting the data owner.
 
+    The encryption scheme is chosen and constructed in the backend
     """
-    def __init__(self, data_dict, poly_modulus_degree=8192, coeff_mod_bit_sizes=(60, 40, 40, 60),
-                 global_scale=2 ** 40):
+    def __init__(self, data_dict, backend, server_dots=True):
         self.data_dict = data_dict
-        self.context = ts.context(
-            ts.SCHEME_TYPE.CKKS,
-            poly_modulus_degree=poly_modulus_degree,
-            coeff_mod_bit_sizes=list(coeff_mod_bit_sizes),
-        )
-        self.context.global_scale = global_scale
-        self.context.generate_galois_keys() # for rotations
-        self.slots = poly_modulus_degree // 2
+        self.encryption_scheme = backend
+        self.server_dots = server_dots
+        if server_dots and not backend.supports_server_dots:
+            raise ValueError(
+                f"{backend.scheme} cannot multiply ciphertexts; "
+            )
 
+    @property
+    def server_dots(self):
+        return self.server_dots
+    
     def public_context(self):
-        return self.context.serialize(save_secret_key=False)
+            return self.backend.public_context()
 
     def validate(self, query):
         """
@@ -58,24 +41,26 @@ class DataOwner:
         Tier 1: query=None encrypts every term. - Only this for now
         Tier 2: only what the query needs.
         """
-        terms = self.data_dict.all_terms() if query is None else op.required_terms(query, self.data_dict)
-        n = len(df)
-        columns = {}
-        for term in terms:
-            values = sch.term_values(df, term)
-            columns[term] = [
-                ts.ckks_vector(self.context, values[i:i + self.slots].tolist()).serialize()
-                for i in range(0, n, self.slots)
-            ]
-        return {"n_rows": n, "columns": columns}
+        if query is None:
+            if not self.server_dots:
+                raise ValueError(
+                    "query=None is only valid when the server computes dot products: "
+                    "products cannot be precomputed without seeing the query"
+                )
+            terms = self.data_dict.all_terms()
+        else:
+            self.validate(query)
+            terms = op.required_terms(query, self.data_dict)
+        columns = {term: self.backend.encrypt_column(op.derived_values(df, term))
+                    for term in terms}
+        return {"n_rows": len(df), "columns": columns}
 
     def decrypt(self, encrypted_stats):
         """
         Decrypt the returned values
         """
-        # stats = encrypted_stats['stats']
-        return {k: ts.ckks_vector_from(self.context, b).decrypt()[0]
-                for k, b in encrypted_stats.items()}
+        return self.backend.decrypt(encrypted_stats)
+
 
     def finalize_result(self, result, n):
         """
@@ -88,4 +73,5 @@ class DataOwner:
         op.validate_query(q, self.data_dict)
         stats = self.decrypt(result["stats"])
         # For each operation, there is a different "finalize" step that performs any post-processing.
-        return pd.DataFrame(op.OPS[q.op].finalize(q, self.data_dict, stats, n), columns=["query", "target", "group", 'level', 'value'])
+        rows = op.OPS[q.op].finalize(q, self.data_dict, stats, n, self.server_dots)
+        return pd.DataFrame(rows, columns=["query", "target", "group", 'level', 'value'])

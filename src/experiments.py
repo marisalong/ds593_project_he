@@ -6,6 +6,7 @@ Hold experiments so that they are easy to re-run
 import pandas as pd
 import operations as op
 from schema import DataDictionary, CategoricalColumn, NumericColumn
+from backends import CKKSBackend
 
 from ingestor import download_and_clean_ascincome
 import data_owner as do
@@ -56,20 +57,25 @@ def run_plain(df, q, dd):
     op.validate_query(q, dd)
     return pd.DataFrame(op.OPS[q.op].plain(q, dd, df), columns=["query", "target", "group", 'level', 'value'])
 
-def run_fhe(df, queries, dd, verbose=False):
+
+def setup_fhe(dd):
+    """
+    Initialization for FHE
+    takes in a data dictionary
+    """
+    backend = CKKSBackend()
+    data_owner = do.DataOwner(dd, backend)
+    public_context = data_owner.public_context()
+    collaborator = colab.Collaborator(public_context, dd)
+
+    return data_owner, collaborator
+
+def run_fhe(df, q, dd, data_owner, collaborator, verbose=False):
     """
     Runs fully homomorphic encryption experiment
     """
     costs = {}
-    # Initialize the data owner
-    data_owner = do.DataOwner(dd)
-    # Generate public context so that we can give it to the collaborator
-    with Measure('context_generation') as m:
-        public_context = data_owner.public_context()
-    costs.update(m.summary())
-    # Initialize the collaborator
-    collaborator = colab.Collaborator(public_context, dd)
-    ## TODO: turn this into a loop later to do multiple queries
+    query_name = q.get_name()
     op.validate_query(q, dd)
     # query = collaborator.make_query(**pincp_mean)
     if verbose:
@@ -82,14 +88,14 @@ def run_fhe(df, queries, dd, verbose=False):
     # data_owner.validate_query()
 
     # encrypt the query:
-    with Measure('encryption') as m:
+    with Measure(f'{query_name}_encryption') as m:
         encrypted_package = data_owner.package(df, q)
     costs.update(m.summary())
     if verbose:
         print('Encrypted Package')
 
     # sends to collaborator (right now, running on the same server)
-    with Measure('computation_under_fhe') as m:
+    with Measure(f'{query_name}_computation') as m:
         encrypted_response = collaborator.compute(encrypted_package, q)
     costs.update(m.summary())
     if verbose:
@@ -98,9 +104,10 @@ def run_fhe(df, queries, dd, verbose=False):
     # sends back to the data owner for decryption and post-processing
     # (right now, running on the same server)
     # finalize the result by pefroming any finishing operations
-    with Measure('decrypt_and_finalize') as m:
+    with Measure(f'{query_name}_decrypt_and_finalize') as m:
         result = data_owner.finalize_result(encrypted_response, len(df))
     costs.update(m.summary())
+
     return costs, result
 
 

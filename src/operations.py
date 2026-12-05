@@ -10,6 +10,9 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 import schema as sch
+from config.baseline import Config, get_config
+
+PRODUCT_SEP = "*"
 
 @dataclass(frozen=True)
 class Query:
@@ -28,7 +31,7 @@ class Query:
     def to_dict(self):
         return {k: v for k, v in asdict(self).items() if v is not None}
 
-    def query_name(self):
+    def get_name(self):
         """
         get the name of a query
         """
@@ -44,7 +47,32 @@ class Query:
     @staticmethod
     def from_dict(d):
         return Query(**d)
-        
+
+def product_term(a, b):
+    """
+    Canonical name for the plaintext product of two terms.
+    - symmetric: (x, y) and (y, x) give the same name
+    - an indicator squared is itself (g*g == g), so it reuses sum[g]
+    """
+    if a == b and sch.parse_term(a)[1] is not None:
+        return a
+    return PRODUCT_SEP.join(sorted((a, b)))
+
+def derived_values(df, term):
+    """Plaintext values for a plain term or a product term. Runs client-side."""
+    parts = term.split(PRODUCT_SEP)
+    out = sch.term_values(df, parts[0])
+    for p in parts[1:]:
+        out = out * sch.term_values(df, p)
+    return out
+
+def _baseline_dot(stats):
+    return lambda a, b: stats[f"dot[{a},{b}]"]
+
+
+def _client_dot(stats):
+    return lambda a, b: stats[f"sum[{product_term(a, b)}]"]
+    
 class MeanOp:
     @staticmethod
     def validate(q, dd):
@@ -71,7 +99,7 @@ class MeanOp:
         return sums, dots
 
     @staticmethod
-    def finalize(q, dd, stats, n):
+    def finalize(q, dd, stats, n, dot=None):
         rows = []
         for g in sch._group_terms(q, dd):
             gv, lvl = sch._group_label(q, g)
@@ -80,7 +108,7 @@ class MeanOp:
             else:
                 count = stats[f"sum[{g}]"]
                 # CKKS is approximate: a count of 0 decrypts to ~1e-6.
-                val = np.nan if round(count) == 0 else stats[f"dot[{q.target},{g}]"] / count
+                val = np.nan if round(count) == 0 else dot(q.target, g) / count
             rows.append(("mean", q.target, gv, lvl, val))
         return rows
 
@@ -109,7 +137,7 @@ class CountOp:
         return [g for g in sch._group_terms(q, dd) if g is not None], []
 
     @staticmethod
-    def finalize(q, dd, stats, n):
+    def finalize(q, dd, stats, n, dot=None):
         rows = []
         for g in sch._group_terms(q, dd):
             gv, lvl = sch._group_label(q, g)
@@ -137,15 +165,15 @@ class CorrOp:
         return [q.x, q.y], list(dict.fromkeys([(q.x, q.x), (q.y, q.y), (q.x, q.y)]))
 
     @staticmethod
-    def finalize(q, dd, stats, n):
-        # Constant columns / empty-or-full indicators have no defined correlation.
-        for t in (q.x, q.y):
-            if sch.parse_term(t)[1] is not None and round(stats[f"sum[{t}]"]) in (0, n):
-                return [("corr", f"{q.x}~{q.y}", "ALL", "ALL", np.nan)]
-        val = sch._pearson(n, stats[f"sum[{q.x}]"], stats[f"sum[{q.y}]"],
-                       stats[f"dot[{q.x},{q.x}]"], stats[f"dot[{q.y},{q.y}]"],
-                       stats[f"dot[{q.x},{q.y}]"])
-        return [("corr", f"{q.x}~{q.y}", "ALL", "ALL", val)]
+    def finalize(q, dd, stats, n, dot=None):
+            dot = dot or _baseline_dot(stats)
+            # Constant columns / empty-or-full indicators have no defined correlation.
+            for t in (q.x, q.y):
+                if sch.parse_term(t)[1] is not None and round(stats[f"sum[{t}]"]) in (0, n):
+                    return [("corr", f"{q.x}~{q.y}", "ALL", "ALL", np.nan)]
+            val = sch._pearson(n, stats[f"sum[{q.x}]"], stats[f"sum[{q.y}]"],
+                               dot(q.x, q.x), dot(q.y, q.y), dot(q.x, q.y))
+            return [("corr", f"{q.x}~{q.y}", "ALL", "ALL", val)]
 
     @staticmethod
     def plain(q, dd, df):
@@ -167,3 +195,8 @@ def required_terms(q, dd):
     """
     sums, dots = OPS[q.op].requests(q, dd)
     return list(dict.fromkeys(sums + [t for pair in dots for t in pair]))
+
+
+# def finalize(q, dd, stats, n, server_dots=True):
+    dot = _baseline_dot(stats) if server_dots else _client_dot(stats)
+    return OPS[q.op].finalize(q, dd, stats, n, dot=dot)
