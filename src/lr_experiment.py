@@ -21,88 +21,95 @@ sys.path.insert(0, str(SRC_DIR))
 from ingestor import download_and_clean_ascincome  # noqa: E402
 
 TARGET = "INCOME_BRACKET"
-CATEGORICAL = ["COW", "SCHL", "MAR", "SEX", "RAC1P"]
+CATEGORICAL = ["COW", "SCHL"]
 NUMERIC = ["AGEP", "WKHP"]
 
 
-""" HE operation each feature needs """
-# What the computation looks like on encrypted columns, from cheapest to hardest:
-#   identity    - encrypt the column as is
-#   indicator   - 0/1 column for one category level; owner encodes before encryption
-#                 (same as the existing "COL==level" terms in schema.py)
-#   scalar      - ciphertext x plaintext constant (+ constant): OK in CKKS and Paillier
-#   ct_mult     - ciphertext x ciphertext: CKKS only (variant A); for additive-only
-#                 schemes (B / Paillier) the owner must precompute it
-#   compare     - threshold / comparison: not possible in CKKS or Paillier;
-#                 owner must precompute before encryption
+""" Who computes each feature """
+# The LR only uses derived row-level features (no raw columns), so the downstream
+# result measures whether features computed under HE are still useful.
+# The data owner only encodes + encrypts base terms; the collaborator derives as
+# many features as possible on ciphertexts.
+#
+# Op kinds, cheapest to hardest:
+#   linear    - sums of ciphertexts, ciphertext x plaintext constant, constant +/- ciphertext
+#               (works in CKKS and Paillier)
+#   ct_mult   - ciphertext x ciphertext: CKKS only (variant A); in B / Paillier the
+#               owner precomputes the product and encrypts it as an extra term
+#   compare   - threshold: impossible on ciphertexts in all variants; owner precomputes
+#
+# "collab" = collaborator computes it on ciphertexts, "owner" = owner precomputes it
 OP_SUPPORT = {
     #              A (CKKS mult)  B (CKKS sum-only)  Paillier
-    "identity":   ("yes",         "yes",             "yes"),
-    "indicator":  ("owner",       "owner",           "owner"),
-    "scalar":     ("yes",         "yes",             "yes"),
-    "ct_mult":    ("yes",         "owner",           "owner"),
+    "linear":     ("collab",      "collab",          "collab"),
+    "ct_mult":    ("collab",      "owner",           "owner"),
     "compare":    ("owner",       "owner",           "owner"),
 }
+VARIANTS = ("A", "B", "paillier")
+
+SCHL_TERMS = tuple(f"SCHL=={k}" for k in range(1, 25))
+BACHELOR_LEVELS = range(21, 25)
+BACHELOR_TERMS = tuple(f"SCHL=={k}" for k in BACHELOR_LEVELS)
+
+# recipes in term notation, as the collaborator would compute them
+SCHL_RECIPE = "sum_k k*[SCHL==k], k=1..24"
+BACHELOR_RECIPE = "[SCHL==21] + [SCHL==22] + [SCHL==23] + [SCHL==24]"
 
 
 @dataclass(frozen=True)
 class Feature:
     name: str
-    inputs: tuple
     op: str            # key of OP_SUPPORT
+    recipe: str        # how it is built from encrypted base terms
+    terms: tuple       # encrypted base terms the collaborator needs to compute it
     fn: Callable       # df -> np.ndarray (plaintext definition)
     note: str = ""
 
 
-def _ind(col, lvl):
-    return lambda d: (d[col] == lvl).astype(float).to_numpy()
+def _num(col):
+    return lambda d: d[col].to_numpy(float)
 
 
-def _onehot(col, levels, drop_first=True, prefix_note=""):
-    lv = list(levels)[1:] if drop_first else list(levels)
-    return [Feature(f"{col}=={l}", (col,), "indicator", _ind(col, l), prefix_note) for l in lv]
+def _bachelor(d):
+    return d["SCHL"].isin(BACHELOR_LEVELS).astype(float).to_numpy()
 
 
 FEATURES = [
-    # --- numeric, as is ---
-    Feature("AGEP", ("AGEP",), "identity", lambda d: d["AGEP"].to_numpy(float), "age"),
-    Feature("WKHP", ("WKHP",), "identity", lambda d: d["WKHP"].to_numpy(float),
-            "usual hours worked per week (0 = did not work)"),
-    Feature("SCHL", ("SCHL",), "identity", lambda d: d["SCHL"].to_numpy(float),
-            "educational attainment as an ordinal (1-24)"),
-    # --- within-individual combinations ---
-    Feature("AGEP^2", ("AGEP",), "ct_mult", lambda d: d["AGEP"].to_numpy(float) ** 2,
-            "income rises then falls with age"),
-    Feature("WKHP^2", ("WKHP",), "ct_mult", lambda d: d["WKHP"].to_numpy(float) ** 2),
-    Feature("AGEP*WKHP", ("AGEP", "WKHP"), "ct_mult",
-            lambda d: d["AGEP"].to_numpy(float) * d["WKHP"].to_numpy(float),
-            "experience x hours"),
-    Feature("SCHL*WKHP", ("SCHL", "WKHP"), "ct_mult",
-            lambda d: d["SCHL"].to_numpy(float) * d["WKHP"].to_numpy(float),
-            "education x hours"),
-    Feature("full_time", ("WKHP",), "compare", lambda d: (d["WKHP"] >= 35).astype(float).to_numpy(),
-            "WKHP >= 35"),
-    Feature("bachelor_plus", ("SCHL",), "compare",
-            lambda d: (d["SCHL"] >= 21).astype(float).to_numpy(), "SCHL >= 21 (bachelor's or higher)"),
-    Feature("bachelor_plus*WKHP", ("SCHL", "WKHP"), "ct_mult",
-            lambda d: ((d["SCHL"] >= 21) * d["WKHP"]).astype(float).to_numpy(),
-            "indicator (owner) x encrypted hours"),
-    Feature("employed", ("COW",), "compare", lambda d: (d["COW"] > 0).astype(float).to_numpy(),
-            "has a class of worker (COW != 0)"),
-    # --- categorical one-hots (first level dropped) ---
-    *_onehot("SEX", [1, 2]),
-    *_onehot("MAR", [1, 2, 3, 4, 5]),
-    *_onehot("COW", range(0, 10)),
-    *_onehot("RAC1P", range(1, 10)),
+    # --- additions / scalar ops only (collaborator, all variants) ---
+    Feature("SCHL", "linear", SCHL_RECIPE, SCHL_TERMS, _num("SCHL"),
+            "education as an ordinal (1-24), rebuilt from the SCHL one-hots"),
+    Feature("bachelor_plus", "linear", BACHELOR_RECIPE, BACHELOR_TERMS, _bachelor,
+            "bachelor's degree or higher"),
+    Feature("employed", "linear", "1 - [COW==0]", ("COW==0",),
+            lambda d: (d["COW"] != 0).astype(float).to_numpy(), "has a class of worker"),
+    # --- ciphertext x ciphertext (collaborator in A, owner in B / Paillier) ---
+    Feature("AGEP^2", "ct_mult", "AGEP * AGEP", ("AGEP",),
+            lambda d: d["AGEP"].to_numpy(float) ** 2, "income rises then falls with age"),
+    Feature("WKHP^2", "ct_mult", "WKHP * WKHP", ("WKHP",),
+            lambda d: d["WKHP"].to_numpy(float) ** 2),
+    Feature("AGEP*WKHP", "ct_mult", "AGEP * WKHP", ("AGEP", "WKHP"),
+            lambda d: d["AGEP"].to_numpy(float) * d["WKHP"].to_numpy(float), "experience x hours"),
+    Feature("SCHL*WKHP", "ct_mult", "SCHL * WKHP  (SCHL as above)", SCHL_TERMS + ("WKHP",),
+            lambda d: d["SCHL"].to_numpy(float) * d["WKHP"].to_numpy(float), "education x hours"),
+    Feature("bachelor_plus*WKHP", "ct_mult", "bachelor_plus * WKHP  (bachelor_plus as above)",
+            BACHELOR_TERMS + ("WKHP",),
+            lambda d: _bachelor(d) * d["WKHP"].to_numpy(float), "degree x hours"),
+    # --- needs a comparison: owner only, in every variant ---
+    Feature("full_time", "compare", "owner encrypts [WKHP >= 35]", (),
+            lambda d: (d["WKHP"] >= 35).astype(float).to_numpy(),
+            "WKHP >= 35; example of what HE cannot do"),
 ]
+FEATURE_NAMES = [f.name for f in FEATURES]
 
-FEATURE_SETS = {
-    # columns as is (+ one-hots): what you'd get with no feature engineering
-    "basic": ["AGEP", "WKHP", "SCHL"]
-             + [f.name for f in FEATURES if f.op == "indicator"],
-    # + within-individual combinations
-    "engineered": [f.name for f in FEATURES],
-}
+
+def owner_terms(variant):
+    """Terms the data owner encodes and encrypts for a given variant."""
+    col = VARIANTS.index(variant)
+    terms = []
+    for f in FEATURES:
+        new = [f.name] if OP_SUPPORT[f.op][col] == "owner" else list(f.terms)
+        terms += [t for t in new if t not in terms]
+    return terms
 
 
 """ Data """
@@ -129,7 +136,7 @@ def feature_spec():
     rows = []
     for f in FEATURES:
         a, b, p = OP_SUPPORT[f.op]
-        rows.append({"feature": f.name, "inputs": "+".join(f.inputs), "he_op": f.op,
+        rows.append({"feature": f.name, "he_op": f.op, "recipe": f.recipe,
                      "variant_A": a, "variant_B": b, "paillier": p, "note": f.note})
     return pd.DataFrame(rows)
 
@@ -183,22 +190,23 @@ def main():
 
     results = [{"feature_set": "majority_class", "n_features": 0,
                 "accuracy": max(y_test.mean(), 1 - y_test.mean()), "auc": 0.5}]
-    coefs = []
-    for set_name, names in FEATURE_SETS.items():
-        model = fit_lr(build_features(train, names), y_train, args.seed)
-        metrics, _, _ = evaluate(model, build_features(test, names), y_test)
-        results.append({"feature_set": set_name, "n_features": len(names), **metrics})
-        lr = model[-1]
-        coefs.append(pd.Series(lr.coef_[0], index=names, name=set_name))
+    model = fit_lr(build_features(train, FEATURE_NAMES), y_train, args.seed)
+    metrics, _, _ = evaluate(model, build_features(test, FEATURE_NAMES), y_test)
+    results.append({"feature_set": "derived", "n_features": len(FEATURE_NAMES), **metrics})
+    coefs = pd.Series(model[-1].coef_[0], index=FEATURE_NAMES, name="coef")
 
     results = pd.DataFrame(results)
     spec = feature_spec()
-    coefs = pd.concat(coefs, axis=1)
 
-    print("\nPlaintext LR (target: income > $50k)")
+    print("\nPlaintext LR on derived features (target: income > $50k)")
     print(results.round(4).to_string(index=False))
+    print("\nCoefficients (standardized features)")
+    print(coefs.round(3).to_string())
     print("\nFeatures and the HE operation they need")
     print(spec.to_string(index=False))
+    for v in VARIANTS:
+        t = owner_terms(v)
+        print(f"\nOwner encrypts for {v} ({len(t)} terms): {', '.join(t)}")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
