@@ -73,14 +73,31 @@ def _baseline_dot(stats):
 
 def _client_dot(stats):
     return lambda a, b: stats[f"sum[{product_term(a, b)}]"]
+
+def _ser(v, backend_type):
+    """
+    adding a serialization helper"""
+    if backend_type == "ckks":
+        return v.serialize()
+    if backend_type == "paillier":
+        try:
+            return v.ciphertext(), v.exponent
+        except AttributeError:
+            print(v)
+            input()
+            return v
+    return v
     
 class MeanOp:
     @staticmethod
-    def validate(q, dd):
+    def validate(q, dd, server_dots=None):
         sch.validate_term(q.target, dd)
         if q.by is not None:
             if not isinstance(dd[q.by], sch.CategoricalColumn):
                 raise ValueError("'by' must be a categorical column")
+        if server_dots is False:
+            for g in sch._group_terms(q, dd):
+                sch.validate_term(product_term(q.target, g), dd)
 
     @staticmethod
     def requests(q, dd):
@@ -97,11 +114,26 @@ class MeanOp:
             else:
                 sums.append(g)
                 dots.append((q.target, g))
-        return sums, dots
+        return sums, dots, dots
+
+    @staticmethod
+    def compute(q, dd, stats, n, backend_type, server_dots=False, centers=None):
+        out = {}
+        for k, v in stats.items():
+            try:
+                print(f'now printing {k}')
+                input()
+                out.update({k: _ser(v, backend_type)})
+            except AttributeError as e:
+                print(f'Skipping {k}, {e}')
+        for g in sch._group_terms(q, dd):
+            if g is None:
+                out["mean"] = _ser((stats[f"sum[{q.target}]"] * (1.0 / n)), backend_type)
+        return out
 
     @staticmethod
     def finalize(q, dd, stats, n, server_dots=False):
-        dot = _baseline_dot(stats) if server_dots else _client_dot(stats)
+        dot = _client_dot(stats) #if server_dots else _client_dot(stats)
         rows = []
         for g in sch._group_terms(q, dd):
             gv, lvl = sch._group_label(q, g)
@@ -130,17 +162,25 @@ class MeanOp:
 
 class CountOp:
     @staticmethod
-    def validate(q, dd):
+    def validate(q, dd, server_dots=None):
         if q.by is not None and dd.kind(q.by) != "categorical":
             raise ValueError("'by' must be a categorical column")
 
     @staticmethod
     def requests(q, dd):
-        return [g for g in sch._group_terms(q, dd) if g is not None], []
+        return [g for g in sch._group_terms(q, dd) if g is not None], [], []
+
+    @staticmethod
+    def compute(q, dd, stats, n, backend_type, 
+                server_dots=False, centers=None):
+        out = {}
+        for g in sch._group_terms(q, dd):  # needs dd, see below
+            if g is not None:
+                out[f"sum[{g}]"] = stats[f"sum[{g}]"].serialize()
+        return out
 
     @staticmethod
     def finalize(q, dd, stats, n, server_dots=False):
-        dot = _baseline_dot(stats) if server_dots else _client_dot(stats)
         rows = []
         for g in sch._group_terms(q, dd):
             gv, lvl = sch._group_label(q, g)
@@ -186,8 +226,8 @@ class CorrOp:
         return sums, dots, sum_dots
 
     @staticmethod
-    def compute(q, stats, n, backend_type, 
-                server_dots=False):
+    def compute(q, dd, stats, n, backend_type, 
+                server_dots=False, centers=None):
         """Collaborator computation"""
         # dot = _baseline_dot(stats) if server_dots else _client_dot(stats)
         sx = stats[f"sum[{q.x}]"]
@@ -196,25 +236,32 @@ class CorrOp:
         sxx = stats[f"sum[{product_term(q.x, q.x)}]"]
         syy = stats[f"sum[{product_term(q.y, q.y)}]"]
         sxy = stats[f"sum[{product_term(q.x, q.y)}]"]
-        # TODO: implement a Taylor-series approximation for 
-        # Paillier since it cannot perform encrypted multiplications. 
+
         if backend_type == "ckks":
             numerator = n * sxy - sx * sy
             vx = n * sxx - sx * sx
             vy = n * syy - sy * sy
-        # else:
-        # TODO: figure out cx and cy , not sure what c should be 
-        #     # use approximation
             return { "numerator": numerator.serialize(),
                         "vx": vx.serialize(),
                         "vy": vy.serialize()
                     }
+        # approximation based on centers
+        elif backend_type == "paillier" and centers is not None:
+            cx, cy = centers # plaintext to allow for multiplication
+            numerator = n * sxy - (cx * sy + cy * sx - cx * cy)
+            vx = n * sxx - (2 * cx * sx - cx * cx)
+            vy = n * syy - (2 * cy * sy - cy * cy)
+            return { "numerator": numerator,
+                        "vx": vx,
+                        "vy": vy
+                    }
+        # finish the calculation in finalize
         return {
-            "sx": sx,
-            "sxx": sxx,
-            "sy": sy,
-            "syy": syy,
-            "sxy": sxy
+            "sx": _ser(sx, backend_type),
+            "sxx": _ser(sxx, backend_type),
+            "sy": _ser(sy, backend_type),
+            "syy": _ser(syy, backend_type),
+            "sxy": _ser(sxy, backend_type)
         }
         
     @staticmethod

@@ -64,7 +64,9 @@ def setup_fhe(dd):
     Initialization for FHE
     takes in a data dictionary
     """
-    backend = CKKSBackend(batched=True)
+    # Note, I increased the size here because for correlations specifically, we needed another level of depth.
+    # This does make it slower though!!
+    backend = CKKSBackend(batched=True, poly_modulus_degree=16384, coeff_mod_bit_sizes=[60, 40, 40, 40, 60])
     server_dots = True
     data_owner = do.DataOwner(dd, backend, server_dots=server_dots)
     public_context = data_owner.public_context()
@@ -187,7 +189,6 @@ def test2():
                              min_age=18,
                              download=True)
     df_processed = df[["AGEP", "COW", "SCHL", "MAR", "RELP", "WKHP", "SEX", "RAC1P", "PINCP", "PWGTP", "income_over_50k"]]
-    df_processed = pd.get_dummies(df_processed, columns=["COW", "SCHL", "MAR", "RELP", "SEX", "RAC1P"], dtype=int)
     # print(df_processed.head())
     df_processed = df_processed.dropna()
     df_sampled = df_processed.sample(n=1000, random_state=42)
@@ -227,7 +228,6 @@ def test3():
                              min_age=18,
                              download=True)
     df_processed = df[["AGEP", "COW", "SCHL", "MAR", "RELP", "WKHP", "SEX", "RAC1P", "PINCP", "PWGTP", "income_over_50k"]]
-    df_processed = pd.get_dummies(df_processed, columns=["COW", "SCHL", "MAR", "RELP", "SEX", "RAC1P"], dtype=int)
     # print(df_processed.head())
     df_processed = df_processed.dropna()
     df_sampled = df_processed.sample(n=1000, random_state=42)
@@ -257,8 +257,8 @@ def test3():
     print(query_costs)
 
 if __name__ == "__main__":
-    test1()
-    test2()
+    # test1()
+    # test2()
     test3()
 
 

@@ -52,15 +52,17 @@ class Collaborator:
         return {t: [ts.ckks_vector_from(self.context, b) for b in package["columns"][t]]
                 for t in needed}
 
-    def encrypted_sum(self, cols, t=None):
+    def encrypted_sum(self, cols, t=None, debug=False):
         """
         Calculate encrypted sum for CKKS or Paillier
         Accepts either a dictionary of columns or encrypted chunks.
         """
         chunks = cols[t] if t is not None else cols
         if self.backend_type == "paillier":
-            enc = self._sum_paillier(chunks)
-            return (enc.ciphertext(), enc.exponent)
+            enc = self._sum_paillier(chunks, debug)
+            # print(enc)
+            # input()
+            # return (enc.ciphertext(), enc.exponent)
         elif self.backend_type == "ckks":
             enc = self._sum_ckks(chunks)
         return enc
@@ -71,14 +73,26 @@ class Collaborator:
         op.validate_query(q, self.data_dict, self.server_dots)
         return q
 
-    def _sum_paillier(self, chunks):
+    def _sum_paillier(self, chunks, debug=False):
+        """Sum encrypted vectors
+        handles Paillier
+        """
+        def vectorize(item):
+            """helper function to vectorize bytes"""
+            if isinstance(item, (bytes, bytearray)):
+                return self.paillier_load(self.context, item)
+            elif debug:
+                print('ITEM TYPE')
+                print(type(item))
+                input()
+            return item
         vectors = []
         for chunk in chunks:
             if isinstance(chunk, list):
                 for item in chunk:
-                    vectors.append(self.paillier_load(self.context, item))
+                    vectors.append(vectorize(item))
             else:
-                vectors.append(chunk)
+                vectors.append(vectorize(chunk))
         total = vectors[0]
         for chunk in vectors[1:]:
             total += chunk
@@ -89,14 +103,22 @@ class Collaborator:
         Sum encrypted vectors
         can handle ckks, ckks unbatched
         """
+        def vectorize(item):
+            """helper function to vectorize bytes"""
+            if isinstance(item, (bytes, bytearray)):
+                return ts.ckks_vector_from(self.context, bytes(item))
+            return item
         vectors = []
         for chunk in chunks:
             if isinstance(chunk, list):
                 for item in chunk:
-                    vectors.append(ts.ckks_vector_from(self.context, item))
+                    vectors.append(vectorize(item))
             else:
-                vectors.append(chunk)
-        total = vectors[0]
+                vectors.append(vectorize(chunk))
+        print('VECTORS')
+        print(type(vectors[0]))
+        input()
+        total = vectors[0].copy()
         for chunk in vectors[1:]:
             total += chunk
         return total.sum()
@@ -104,7 +126,7 @@ class Collaborator:
     # only available with FHE
     @staticmethod
     def _dot(a_chunks, b_chunks):
-        total = a_chunks[0].dot(b_chunks[0])
+        total = a_chunks[0].dot(b_chunks[0]).copy()
         for a, b in zip(a_chunks[1:], b_chunks[1:]):
             total += a.dot(b)
         return total
@@ -123,32 +145,30 @@ class Collaborator:
             raise KeyError(f"package is missing terms required by the query: {missing}")
         cols = self.load_columns(package, needed)
         stats = {}
-        # original sums to compute
+        # original sums to computeencrypted_sum
         for t in sums:
-            print('CALC SUM')
+            print("T")
+            print(t)
+            input()
             stats[f"sum[{t}]"] = self.encrypted_sum(cols, t)
         # compute dot products on server
         if self.server_dots is True:
             for a, b in dots:
-                print('CALC DOT')
                 stats[f"dot[{a},{b}]"] = self._dot(cols[a], cols[b])
-                result = self._dot(cols[a], cols[b])
         # use precomputed dot products
         else:
             for a, b in dots:
-                print('CALC DOT')
-                stats[f"dot[{a},{b}]"] = package["columns"][f"{a}*{b}"]
+                print(f'DOT {a} {b}')
+                # stats[f"dot[{a},{b}]"] = package["columns"][f"{a}*{b}"]
+                stats[f"dot[{a},{b}]"] = self.encrypted_sum(cols, f"{a}*{b}")
         for a, b in sum_dots:
-            print('CALC SUM DOT')
-            stats[f"sum[{a}*{b}]"] = self.encrypted_sum([stats[f"dot[{a},{b}]"]])
-        if self.server_dots:
-            for a, b in dots:
-                stats[f"dot[{a},{b}]"] = stats[f"dot[{a},{b}]"]
-            # add reference points for paillier approximation?
-            # stats['cx']
+            # if self.server_dots:
+            stats[f"sum[{a}*{b}]"] = stats[f"dot[{a},{b}]"]
+            # else:
+            #     stats[f"sum[{a}*{b}]"] = self.encrypted_sum([stats[f"dot[{a},{b}]"]])
         print('STATS KEYS')
         print(stats.keys())
         input()
-        query_stats = op.OPS[query.op].compute(query, stats, package["n_rows"],
+        query_stats = op.OPS[query.op].compute(query, self.data_dict, stats, package["n_rows"],
                                                self.backend_type, self.server_dots)
         return {"stats": query_stats, "query": query.to_dict()}
