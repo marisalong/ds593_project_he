@@ -37,44 +37,71 @@ class Collaborator:
         else:
             raise TypeError('Backend not supported')
         return context
-
+    
+    def paillier_load(self, public_key, ct_tuple):
+        """Helper function for paillier"""
+        return paillier.EncryptedNumber(public_key, ct_tuple[0], ct_tuple[1])
+    
     def load_columns(self, package, needed):
         """
         Loads columns correctly for ckks or paillier
         """
-        def paillier_load(public_key, ct_tuple):
-            """Helper function for paillier"""
-            return paillier.EncryptedNumber(public_key, ct_tuple[0], ct_tuple[1])
         if self.backend_type == "paillier":
-            return { t: [paillier_load(self.context, b) for b in package["columns"][t]]
+            return { t: [self.paillier_load(self.context, b) for b in package["columns"][t]]
                     for t in needed}
         return {t: [ts.ckks_vector_from(self.context, b) for b in package["columns"][t]]
                 for t in needed}
 
-    def encrypted_sum(self, cols, t):
+    def encrypted_sum(self, cols, t=None):
         """
         Calculate encrypted sum for CKKS or Paillier
+        Accepts either a dictionary of columns or encrypted chunks.
         """
+        chunks = cols[t] if t is not None else cols
         if self.backend_type == "paillier":
-            enc = self._sum(cols[t])
+            enc = self._sum_paillier(chunks)
             return (enc.ciphertext(), enc.exponent)
-        else:
-            return self._sum(cols[t]).serialize()
+        elif self.backend_type == "ckks":
+            enc = self._sum_ckks(chunks)
+        return enc
 
 
     def make_query(self, **spec):
         q = op.Query(**spec)
-        op.validate_query(q, self.data_dict)
+        op.validate_query(q, self.data_dict, self.server_dots)
         return q
 
-    def _sum(self, chunks):
-        total = chunks[0]
-        for chunk in chunks[1:]:
-            total = total + chunk
-        return total.sum() if self.backend_type == "ckks" else total
+    def _sum_paillier(self, chunks):
+        vectors = []
+        for chunk in chunks:
+            if isinstance(chunk, list):
+                for item in chunk:
+                    vectors.append(self.paillier_load(self.context, item))
+            else:
+                vectors.append(chunk)
+        total = vectors[0]
+        for chunk in vectors[1:]:
+            total += chunk
+        return total
 
-    # TODO: figure out how to document that this shouldn't be available 
-    # for the simply adata_dictitive HE
+    def _sum_ckks(self, chunks):
+        """
+        Sum encrypted vectors
+        can handle ckks, ckks unbatched
+        """
+        vectors = []
+        for chunk in chunks:
+            if isinstance(chunk, list):
+                for item in chunk:
+                    vectors.append(ts.ckks_vector_from(self.context, item))
+            else:
+                vectors.append(chunk)
+        total = vectors[0]
+        for chunk in vectors[1:]:
+            total += chunk
+        return total.sum()
+
+    # only available with FHE
     @staticmethod
     def _dot(a_chunks, b_chunks):
         total = a_chunks[0].dot(b_chunks[0])
@@ -89,16 +116,39 @@ class Collaborator:
         stats holding the sums and dot products
         query holding the query"""
         op.validate_query(query, self.data_dict)
-        sums, dots = op.OPS[query.op].requests(query, self.data_dict, self.server_dots)
-        needed = list(dict.fromkeys(sums + [t for pair in dots for t in pair]))
+        sums, dots, sum_dots = op.OPS[query.op].requests(query, self.data_dict)
+        needed = op.required_terms(query, self.data_dict, self.server_dots)
         missing = [t for t in needed if t not in package["columns"]]
         if missing:
             raise KeyError(f"package is missing terms required by the query: {missing}")
         cols = self.load_columns(package, needed)
         stats = {}
+        # original sums to compute
         for t in sums:
+            print('CALC SUM')
             stats[f"sum[{t}]"] = self.encrypted_sum(cols, t)
-        # dots will be [] if server_dots is False 
-        for a, b in dots:
-            stats[f"dot[{a},{b}]"] = self._dot(cols[a], cols[b]).serialize()
-        return {"stats": stats, "query": query.to_dict()}
+        # compute dot products on server
+        if self.server_dots is True:
+            for a, b in dots:
+                print('CALC DOT')
+                stats[f"dot[{a},{b}]"] = self._dot(cols[a], cols[b])
+                result = self._dot(cols[a], cols[b])
+        # use precomputed dot products
+        else:
+            for a, b in dots:
+                print('CALC DOT')
+                stats[f"dot[{a},{b}]"] = package["columns"][f"{a}*{b}"]
+        for a, b in sum_dots:
+            print('CALC SUM DOT')
+            stats[f"sum[{a}*{b}]"] = self.encrypted_sum([stats[f"dot[{a},{b}]"]])
+        if self.server_dots:
+            for a, b in dots:
+                stats[f"dot[{a},{b}]"] = stats[f"dot[{a},{b}]"]
+            # add reference points for paillier approximation?
+            # stats['cx']
+        print('STATS KEYS')
+        print(stats.keys())
+        input()
+        query_stats = op.OPS[query.op].compute(query, stats, package["n_rows"],
+                                               self.backend_type, self.server_dots)
+        return {"stats": query_stats, "query": query.to_dict()}

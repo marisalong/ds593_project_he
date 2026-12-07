@@ -59,6 +59,8 @@ def product_term(a, b):
 
 def derived_values(df, term):
     """Plaintext values for a plain term or a product term. Runs client-side."""
+    if isinstance(term, tuple):
+        return 
     parts = term.split(PRODUCT_SEP)
     out = sch.term_values(df, parts[0])
     for p in parts[1:]:
@@ -81,7 +83,7 @@ class MeanOp:
                 raise ValueError("'by' must be a categorical column")
 
     @staticmethod
-    def requests(q, dd, server_dots=False):
+    def requests(q, dd):
         """
         Checks the collaborator query to see if it is 
         made up of sums or dot products
@@ -95,9 +97,7 @@ class MeanOp:
             else:
                 sums.append(g)
                 dots.append((q.target, g))
-        if server_dots:
-            return sums, dots
-        return sums, []
+        return sums, dots
 
     @staticmethod
     def finalize(q, dd, stats, n, server_dots=False):
@@ -135,7 +135,7 @@ class CountOp:
             raise ValueError("'by' must be a categorical column")
 
     @staticmethod
-    def requests(q, dd, server_dots=False):
+    def requests(q, dd):
         return [g for g in sch._group_terms(q, dd) if g is not None], []
 
     @staticmethod
@@ -156,29 +156,87 @@ class CountOp:
                          float(len(df)) if g is None else float(sch.term_values(df, g).sum())))
         return rows
 
+def _dot(a_chunks, b_chunks):
+        total = a_chunks[0].dot(b_chunks[0])
+        for a, b in zip(a_chunks[1:], b_chunks[1:]):
+            total += a.dot(b)
+        return total
 
 class CorrOp:
     @staticmethod
-    def validate(q, dd):
+    def validate(q, dd, server_dots=None):
         sch.validate_term(q.x, dd)
         sch.validate_term(q.y, dd)
+        if server_dots is False:
+            sch.validate_term(product_term(q.x, q.x), dd)
+            sch.validate_term(product_term(q.x, q.y), dd)
+            sch.validate_term(product_term(q.y, q.y), dd)
 
     @staticmethod
-    def requests(q, dd, server_dots=False):
-        if server_dots:
-            return [q.x, q.y], list(dict.fromkeys([(q.x, q.x), (q.y, q.y), (q.x, q.y)]))
-        return [q.x, q.y], []
-    
+    def requests(q, dd):
+        """
+        returns a list of 
+        sums
+        dots
+        sum_dots
+        """
+        sums = [q.x, q.y]
+        dots = list(dict.fromkeys([(q.x, q.x), (q.y, q.y), (q.x, q.y)]))
+        sum_dots = list(dict.fromkeys([(q.x, q.x), (q.y, q.y), (q.x, q.y)]))
+        return sums, dots, sum_dots
+
+    @staticmethod
+    def compute(q, stats, n, backend_type, 
+                server_dots=False):
+        """Collaborator computation"""
+        # dot = _baseline_dot(stats) if server_dots else _client_dot(stats)
+        sx = stats[f"sum[{q.x}]"]
+        sy = stats[f"sum[{q.y}]"]
+
+        sxx = stats[f"sum[{product_term(q.x, q.x)}]"]
+        syy = stats[f"sum[{product_term(q.y, q.y)}]"]
+        sxy = stats[f"sum[{product_term(q.x, q.y)}]"]
+        # TODO: implement a Taylor-series approximation for 
+        # Paillier since it cannot perform encrypted multiplications. 
+        if backend_type == "ckks":
+            numerator = n * sxy - sx * sy
+            vx = n * sxx - sx * sx
+            vy = n * syy - sy * sy
+        # else:
+        # TODO: figure out cx and cy , not sure what c should be 
+        #     # use approximation
+            return { "numerator": numerator.serialize(),
+                        "vx": vx.serialize(),
+                        "vy": vy.serialize()
+                    }
+        return {
+            "sx": sx,
+            "sxx": sxx,
+            "sy": sy,
+            "syy": syy,
+            "sxy": sxy
+        }
+        
     @staticmethod
     def finalize(q, dd, stats, n, server_dots=False):
-            dot = _baseline_dot(stats) if server_dots else _client_dot(stats)
-            # Constant columns / empty-or-full indicators have no defined correlation.
-            for t in (q.x, q.y):
-                if sch.parse_term(t)[1] is not None and round(stats[f"sum[{t}]"]) in (0, n):
-                    return [("corr", f"{q.x}~{q.y}", "ALL", "ALL", np.nan)]
-            val = sch._pearson(n, stats[f"sum[{q.x}]"], stats[f"sum[{q.y}]"],
-                               dot(q.x, q.x), dot(q.y, q.y), dot(q.x, q.y))
-            return [("corr", f"{q.x}~{q.y}", "ALL", "ALL", val)]
+        """Data owner computation"""
+        if "numerator" in stats:
+            numerator = stats["numerator"]
+            vx = stats["vx"]
+            vy = stats["vy"]
+        else:
+            numerator = n * stats['sxy'] - stats['sx'] * stats['sy']
+            vx = n * stats['sxx'] - stats['sx'] * stats['sx']
+            vy = n * stats['syy'] - stats['sy'] * stats['sy']
+
+        tolerance = 1e-6
+
+        val = (
+            numerator / np.sqrt(vx * vy)
+            if vx > tolerance and vy > tolerance
+            else np.nan
+        )
+        return [("corr", f"{q.x}~{q.y}", "ALL", "ALL", val)]
 
     @staticmethod
     def plain(q, dd, df):
@@ -191,16 +249,28 @@ class StdOp:
 
 OPS = {"mean": MeanOp, "count": CountOp, "corr": CorrOp, "std": StdOp}
 
-def validate_query(q, dd):
+def validate_query(q, dd, server_dots=None):
+    """
+    prior to running the query, validate all requested fields
+    are valid and present
+    """
     if q.op not in OPS:
         raise ValueError(f"unsupported op: {q.op}. Allowed: {sorted(OPS)}")
-    OPS[q.op].validate(q, dd)
+    OPS[q.op].validate(q, dd, server_dots)
 
-def required_terms(q, dd):
+def validate_terms():
+    """
+    in finalize, validate that all of the query terms were shared with the server
+    """
+    #TODO not implemented yet 
+    pass
+
+def required_terms(q, dd, server_dots):
     """
     Returns the fields that are required to perform the
     requested query
     """
-    sums, dots = OPS[q.op].requests(q, dd)
+    sums, dots, _ = OPS[q.op].requests(q, dd)
+    if not server_dots:
+        return list(dict.fromkeys(sums + [product_term(a, b) for a, b in dots]))
     return list(dict.fromkeys(sums + [t for pair in dots for t in pair]))
-

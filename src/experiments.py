@@ -43,6 +43,8 @@ MEANS = {
 
 }
 pincp_mean = {"op":"mean", "target":"PINCP"}
+pincp_mean_grouped = {"op": "mean", "target": "PINCP", "by": "SEX"}
+corr_AGEP_WKHP = {"op": "corr", "x": "AGEP", "y": "WKHP"}
 agep_mean = op.Query(op="mean", target="AGEP")
 wkhp_mean = op.Query(op="mean", target="WKHP")
 
@@ -145,13 +147,15 @@ def test1():
                              min_age=18,
                              download=True)
     df_processed = df[["AGEP", "COW", "SCHL", "MAR", "RELP", "WKHP", "SEX", "RAC1P", "PINCP", "PWGTP", "income_over_50k"]]
-    df_processed = pd.get_dummies(df_processed, columns=["COW", "SCHL", "MAR", "RELP", "SEX", "RAC1P"], dtype=int)
+    # df_processed = pd.get_dummies(df_processed, columns=["COW", "SCHL", "MAR", "RELP", "SEX", "RAC1P"], dtype=int)
     # print(df_processed.head())
     df_processed = df_processed.dropna()
     df_sampled = df_processed.sample(n=1000, random_state=42)
 
     # test with query for Mean PINCP
-    q = op.Query(op="mean", target="PINCP")
+    # q = op.Query(op="mean", target="PINCP")
+    # q = op.Query(op="mean", target="PINCP", by="SEX")
+    q = op.Query(op="corr", x="AGEP", y="WKHP")
     with Measure('plaintext_pipeline') as m:
         features_raw = run_plaintext(df_sampled, q, DATA_DICT)
     print("RAW")
@@ -189,7 +193,9 @@ def test2():
     df_sampled = df_processed.sample(n=1000, random_state=42)
 
     # test with query for Mean PINCP
-    q = op.Query(op="mean", target="PINCP")
+    # q = op.Query(op="mean", target="PINCP")
+    # q = op.Query(op="mean", target="PINCP", by="SEX")
+    q = op.Query(op="corr", x="AGEP", y="WKHP")
     with Measure('plaintext_pipeline') as m:
         features_raw = run_plaintext(df_sampled, q, DATA_DICT)
     print("RAW")
@@ -227,7 +233,10 @@ def test3():
     df_sampled = df_processed.sample(n=1000, random_state=42)
 
     # test with query for Mean PINCP
-    q = op.Query(op="mean", target="PINCP")
+    # q = op.Query(op="mean", target="PINCP")
+    # q = op.Query(op="mean", target="PINCP", by="SEX")
+    q = op.Query(op="corr", x="AGEP", y="WKHP")
+
     with Measure('plaintext_pipeline') as m:
         features_raw = run_plaintext(df_sampled, q, DATA_DICT)
     print("RAW")
