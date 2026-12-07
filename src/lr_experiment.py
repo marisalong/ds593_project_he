@@ -18,7 +18,15 @@ SRC_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SRC_DIR.parent
 sys.path.insert(0, str(SRC_DIR))
 
+import tenseal as ts  # noqa: E402
+from phe import paillier  # noqa: E402
+
+import schema as sch  # noqa: E402
+from backends import decode  # noqa: E402
+from benchmark import VARIANTS as HE_CONFIGS, ct_nbytes, package_nbytes  # noqa: E402
+from collaborator import Collaborator  # noqa: E402
 from ingestor import download_and_clean_ascincome  # noqa: E402
+from metrics import Measure  # noqa: E402
 
 TARGET = "INCOME_BRACKET"
 CATEGORICAL = ["COW", "SCHL"]
@@ -100,6 +108,21 @@ FEATURES = [
             "WKHP >= 35; example of what HE cannot do"),
 ]
 FEATURE_NAMES = [f.name for f in FEATURES]
+FEATURE_BY_NAME = {f.name: f for f in FEATURES}
+
+# How the collaborator computes each feature on ciphertexts (when OP_SUPPORT says "collab").
+# c: encrypted base terms, f: features computed so far, o: scheme ops (_CKKSOps / _PaillierOps).
+# Order matters: SCHL / bachelor_plus are computed before the products that reuse them.
+HE_RECIPES = {
+    "SCHL": lambda c, f, o: o.add_all([o.mul_plain(c[t], k) for k, t in enumerate(SCHL_TERMS, 1)]),
+    "bachelor_plus": lambda c, f, o: o.add_all([c[t] for t in BACHELOR_TERMS]),
+    "employed": lambda c, f, o: o.add_plain(o.mul_plain(c["COW==0"], -1), 1),
+    "AGEP^2": lambda c, f, o: o.mul(c["AGEP"], c["AGEP"]),
+    "WKHP^2": lambda c, f, o: o.mul(c["WKHP"], c["WKHP"]),
+    "AGEP*WKHP": lambda c, f, o: o.mul(c["AGEP"], c["WKHP"]),
+    "SCHL*WKHP": lambda c, f, o: o.mul(f["SCHL"], c["WKHP"]),
+    "bachelor_plus*WKHP": lambda c, f, o: o.mul(f["bachelor_plus"], c["WKHP"]),
+}
 
 
 def owner_terms(variant):
@@ -110,6 +133,12 @@ def owner_terms(variant):
         new = [f.name] if OP_SUPPORT[f.op][col] == "owner" else list(f.terms)
         terms += [t for t in new if t not in terms]
     return terms
+
+
+def computed_by(variant):
+    """{feature name: "collab" | "owner"} for a variant."""
+    col = VARIANTS.index(variant)
+    return {f.name: OP_SUPPORT[f.op][col] for f in FEATURES}
 
 
 """ Data """
@@ -171,17 +200,225 @@ def compare_models(ref, other, X_test_ref, X_test_other, y_test):
     }
 
 
+""" Step 2: compute the features under HE """
+# Row-level, unlike the aggregate queries in collaborator.py: the collaborator returns one
+# encrypted value per row per feature (no .sum()), and the owner decrypts whole columns.
+#   owner         encrypts owner_terms(variant)            -> package
+#   collaborator  computes features with HE_RECIPES        -> encrypted feature table
+#   owner         decrypts the table, trains the LR on it
+
+def owner_values(df, term):
+    """Plaintext column for a term the owner encrypts: an owner-computed feature or a base term."""
+    if term in FEATURE_BY_NAME:
+        return FEATURE_BY_NAME[term].fn(df)
+    return sch.term_values(df, term)
+
+
+class _CKKSOps:
+    """Element-wise ops on CKKS columns (one packed ciphertext per `slots` rows)."""
+    def __init__(self, context):
+        self.context = context
+
+    def mul(self, a, b):
+        return [x * y for x, y in zip(a, b)]
+
+    def mul_plain(self, a, k):
+        return [x * float(k) for x in a]
+
+    def add_plain(self, a, k):
+        return [x + float(k) for x in a]
+
+    def add_all(self, cols):
+        total = [x.copy() for x in cols[0]]
+        for col in cols[1:]:
+            for x, y in zip(total, col):
+                x += y
+        return total
+
+    @staticmethod
+    def dump(a):
+        return [x.serialize() for x in a]
+
+
+class _PaillierOps:
+    """Element-wise ops on Paillier columns (one ciphertext per row, fixed-point encoded)."""
+    def __init__(self, public_key, decimals):
+        self.public_key = public_key
+        self.scale = 10 ** decimals
+
+    def mul(self, a, b):
+        raise TypeError("Paillier cannot multiply two ciphertexts")
+
+    def mul_plain(self, a, k):
+        if int(k) != k:  # a float factor would change the fixed-point scale
+            raise ValueError("Paillier plaintext factors must be integers")
+        return [x * int(k) for x in a]
+
+    def add_plain(self, a, k):
+        return [x + round(k * self.scale) for x in a]  # constants use the column encoding
+
+    def add_all(self, cols):
+        return [sum(row[1:], row[0]) for row in zip(*cols)]
+
+    @staticmethod
+    def dump(a):
+        return [(x.ciphertext(), x.exponent) for x in a]
+
+
+def owner_package(df, variant, backend):
+    terms = owner_terms(variant)
+    return {"n_rows": len(df),
+            "columns": {t: backend.encrypt_column(owner_values(df, t)) for t in terms}}
+
+
+def collaborator_features(public_context, package, variant):
+    """
+    Collaborator side: only the public context and the package.
+    Owner-computed features are forwarded as received, so every variant returns
+    the same encrypted 9-feature table.
+    """
+    cfg = HE_CONFIGS[variant]
+    collab = Collaborator(public_context, None, cfg["backend_type"], server_dots=cfg["server_dots"])
+    who = computed_by(variant)
+    needed = list(dict.fromkeys(t for f in FEATURES if who[f.name] == "collab" for t in f.terms))
+    cols = collab.load_columns(package, needed)
+    if cfg["backend_type"] == "ckks":
+        ops = _CKKSOps(collab.context)
+    else:
+        ops = _PaillierOps(collab.context, cfg["backend_kwargs"]["decimals"])
+
+    computed, out = {}, {}
+    for f in FEATURES:
+        if who[f.name] == "owner":
+            out[f.name] = package["columns"][f.name]
+        else:
+            computed[f.name] = HE_RECIPES[f.name](cols, computed, ops)
+            out[f.name] = ops.dump(computed[f.name])
+    return out
+
+
+def owner_decrypt(backend, enc_features, n):
+    """Decrypt whole feature columns (backend.decrypt only returns one value per key)."""
+    out = {}
+    for name, cts in enc_features.items():
+        if backend.scheme == "ckks":
+            vals = [v for b in cts for v in ts.ckks_vector_from(backend.context, b).decrypt()]
+        else:
+            vals = [decode(backend._private_key.decrypt(
+                        paillier.EncryptedNumber(backend.public_key, c, e)), backend.decimals)
+                    for c, e in cts]
+        out[name] = np.asarray(vals[:n], dtype=float)  # drop CKKS zero padding
+    return pd.DataFrame(out)[FEATURE_NAMES]
+
+
+def run_he_variant(df, variant, test_size, seed):
+    """One variant: HE features -> LR, compared against the plaintext-feature LR on the same split."""
+    cfg = HE_CONFIGS[variant]
+    n = len(df)
+    who = computed_by(variant)
+    rec = {"variant": variant, "scheme": cfg["backend_type"], "n_rows": n,
+           "n_owner_terms": len(owner_terms(variant)),
+           "n_collab_features": sum(v == "collab" for v in who.values()),
+           "n_owner_features": sum(v == "owner" for v in who.values())}
+
+    def stage(name, m):
+        rec[f"{name}_s"] = m.seconds
+        rec[f"{name}_peak_rss_mib"] = m.peak_rss / 2 ** 20
+
+    with Measure("init") as m:
+        backend = cfg["backend"](**cfg["backend_kwargs"])
+        if backend.scheme == "ckks":
+            # element-wise ops need no rotations, so the collaborator gets no Galois keys
+            public_context = backend.context.serialize(save_secret_key=False, save_galois_keys=False)
+        else:
+            public_context = backend.public_context()
+    stage("init", m)
+    rec["public_context_bytes"] = len(public_context)
+
+    with Measure("encrypt") as m:
+        package = owner_package(df, variant, backend)
+    stage("encrypt", m)
+    rec["input_ct_bytes"] = package_nbytes(package)
+    rec["plain_bytes"] = len(package["columns"]) * n * 8
+
+    with Measure("compute") as m:
+        enc_features = collaborator_features(public_context, package, variant)
+    stage("compute", m)
+    rec["output_ct_bytes"] = sum(ct_nbytes(ct) for cts in enc_features.values() for ct in cts)
+
+    with Measure("decrypt") as m:
+        X_he = owner_decrypt(backend, enc_features, n)
+    stage("decrypt", m)
+
+    X_plain = build_features(df, FEATURE_NAMES).reset_index(drop=True)
+    y = df[TARGET].to_numpy()
+    tr, te = train_test_split(np.arange(n), test_size=test_size, random_state=seed, stratify=y)
+    ref = fit_lr(X_plain.iloc[tr], y[tr], seed)
+    with Measure("train") as m:
+        he_model = fit_lr(X_he.iloc[tr], y[tr], seed)
+    stage("train", m)
+    rec.update(compare_models(ref, he_model, X_plain.iloc[te], X_he.iloc[te], y[te]))
+
+    feat_err = (X_he - X_plain).abs().max().rename("max_abs_err").to_frame()
+    feat_err.insert(0, "computed_by", [who[f] for f in feat_err.index])
+    feat_err.insert(0, "variant", variant)
+    return rec, feat_err.rename_axis("feature").reset_index()
+
+
+def run_he(df, variants, paillier_n, test_size, seed):
+    records, errs = [], []
+    for v in variants:
+        d = df
+        cap = paillier_n if v == "paillier" else None
+        if cap and len(d) > cap:
+            d = d.sample(n=cap, random_state=seed).reset_index(drop=True)
+        print(f"\n[{v}] {HE_CONFIGS[v]['description']}  ({len(d):,} rows)", flush=True)
+        rec, err = run_he_variant(d, v, test_size, seed)
+        print(f"  encrypt {rec['encrypt_s']:.1f}s  compute {rec['compute_s']:.1f}s  "
+              f"decrypt {rec['decrypt_s']:.1f}s  | acc ref {rec['ref_accuracy']:.4f} "
+              f"he {rec['he_accuracy']:.4f}  agreement {rec['prediction_agreement']:.4f}  "
+              f"max feature err {rec['max_feature_abs_err']:.2e}", flush=True)
+        records.append(rec)
+        errs.append(err)
+    return pd.DataFrame(records), pd.concat(errs, ignore_index=True)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Plaintext LR baseline for income > $50k.")
+    parser = argparse.ArgumentParser(description="LR for income > $50k on derived features: "
+                                                 "plaintext baseline (default) or HE features (--he).")
     parser.add_argument("--n", type=int, default=None, help="subsample rows (default: all)")
     parser.add_argument("--test-size", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--out-dir", default=str(REPO_ROOT / "results"))
+    parser.add_argument("--he", action="store_true",
+                        help="step 2: compute the features under HE and compare to plaintext")
+    parser.add_argument("--variants", nargs="+", default=list(VARIANTS), choices=VARIANTS)
+    parser.add_argument("--paillier-n", type=int, default=HE_CONFIGS["paillier"]["max_rows"],
+                        help="row cap for Paillier (one ciphertext per row per term: slow)")
     args = parser.parse_args()
 
     df = load_data()
     if args.n:
         df = df.sample(n=args.n, random_state=args.seed).reset_index(drop=True)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    if args.he:
+        results, errs = run_he(df, args.variants, args.paillier_n, args.test_size, args.seed)
+        cols = ["variant", "n_rows", "ref_accuracy", "he_accuracy", "ref_auc", "he_auc",
+                "prediction_agreement", "max_prob_diff", "max_feature_abs_err",
+                "encrypt_s", "compute_s", "decrypt_s", "input_ct_bytes", "output_ct_bytes"]
+        print("\nHE-derived features vs plaintext features")
+        print(results[cols].to_string(index=False, float_format=lambda x: f"{x:.4g}"))
+        print("\nMax abs error per feature")
+        print(errs.pivot(index="feature", columns="variant", values="max_abs_err")
+                  .loc[FEATURE_NAMES].to_string(float_format=lambda x: f"{x:.2e}"))
+        results.to_csv(out_dir / f"lr_he_{stamp}.csv", index=False)
+        errs.to_csv(out_dir / f"lr_he_{stamp}_feature_err.csv", index=False)
+        print(f"\nWrote results/lr_he_{stamp}.csv and lr_he_{stamp}_feature_err.csv")
+        return
+
     train, test = train_test_split(df, test_size=args.test_size, random_state=args.seed,
                                    stratify=df[TARGET])
     y_train, y_test = train[TARGET].to_numpy(), test[TARGET].to_numpy()
@@ -208,9 +445,6 @@ def main():
         t = owner_terms(v)
         print(f"\nOwner encrypts for {v} ({len(t)} terms): {', '.join(t)}")
 
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     results.to_csv(out_dir / f"lr_plain_{stamp}.csv", index=False)
     coefs.to_csv(out_dir / f"lr_plain_{stamp}_coefs.csv")
     spec.to_csv(out_dir / f"lr_feature_spec_{stamp}.csv", index=False)
