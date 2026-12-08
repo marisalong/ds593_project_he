@@ -93,6 +93,93 @@ class PaillierBackend:
             res[k] = decode(self._private_key.decrypt(enc), self.decimals)
         return res
 
+
+class PaillierPackedBackend:
+    """
+    Paillier with slot packing (variant D). PaillierBackend above is unchanged.
+
+    A 2048-bit plaintext holds k fixed-point values of `slot_bits` bits each:
+        m = v_0 + v_1 * 2^b + ... + v_{k-1} * 2^((k-1)b)
+    Adding two ciphertexts adds the plaintexts, so every slot is summed separately,
+    as long as no slot sum needs more than b bits. Values are signed (two's complement
+    in each slot), so negative numbers need no offset.
+
+    The collaborator needs no changes: ciphertexts are ordinary phe EncryptedNumbers
+    with exponent 0, and Collaborator._sum_paillier just adds them. The owner decrypts
+    one big integer per statistic, splits it into slots, and adds the slots.
+
+    slot_bits is chosen so that a slot can hold the sum of ceil(max_rows / k) values of
+    size max_abs * 10**decimals. encrypt_column raises instead of silently overflowing
+    if a value or the row count is outside those limits.
+    """
+    scheme = "paillier_packed"
+    supports_server_dots = False
+    GUARD_BITS = 8  # keep the packed integer well below the modulus n
+
+    def __init__(self, key_length=2048, decimals=3, max_abs=10_000, max_rows=100_000):
+        active = getattr(util, "HAVE_GMP", None)
+        if not bool(active):
+            raise RuntimeError(
+                "install/uninstall gmpy2 and run this experiment in a fresh process"
+            )
+        self.decimals = decimals
+        self.max_rows = max_rows
+        self.max_enc = int(np.ceil(max_abs * 10 ** decimals))  # largest |encoded value|
+        self.public_key, self._private_key = paillier.generate_paillier_keypair(n_length=key_length)
+        self.slot_bits, self.slots = self._layout(key_length - self.GUARD_BITS)
+
+    def _layout(self, usable_bits):
+        """Smallest slot width b whose slot can hold the sum of all rows that land in it."""
+        for b in range(2, usable_bits + 1):
+            k = usable_bits // b
+            rows_per_slot = -(-self.max_rows // k)  # ceil
+            if self.max_enc * rows_per_slot < 2 ** (b - 1):  # signed: one bit for the sign
+                return b, k
+        raise ValueError("max_abs and max_rows are too large to pack")
+
+    def public_context(self):
+        return json.dumps({"scheme": self.scheme, "n": str(self.public_key.n)}).encode()
+
+    def encrypt_column(self, values):
+        ints = encode(values, self.decimals)
+        if len(ints) > self.max_rows:
+            raise ValueError(f"{len(ints)} rows > max_rows={self.max_rows}: slots could overflow")
+        worst = max((abs(v) for v in ints), default=0)
+        if worst > self.max_enc:
+            raise ValueError(f"value {worst / 10 ** self.decimals} is outside max_abs: slots could overflow")
+        out = []
+        for i in range(0, len(ints), self.slots):
+            m = 0
+            for j, v in enumerate(ints[i:i + self.slots]):
+                m += v << (self.slot_bits * j)
+            ct = self.public_key.raw_encrypt(m % self.public_key.n)  # randomised (fresh r)
+            out.append((ct, 0))
+        return out
+
+    def _unpack_sum(self, m):
+        """Decrypted packed integer -> sum of its signed slots."""
+        n = self.public_key.n
+        if m > n // 2:  # the packed value itself is negative
+            m -= n
+        mask, half, total = (1 << self.slot_bits) - 1, 1 << (self.slot_bits - 1), 0
+        for _ in range(self.slots):
+            s = m & mask
+            if s >= half:
+                s -= 1 << self.slot_bits
+            total += s
+            m = (m - s) >> self.slot_bits
+        return total
+
+    def decrypt(self, encrypted_stats):
+        res = {}
+        for k, (ct, exp) in encrypted_stats.items():
+            if exp != 0:
+                # A ciphertext multiplied by a float (MeanOp.compute's unused "mean" = sum * 1/n)
+                # scales every slot and cannot be unpacked; finalize only uses the sums.
+                continue
+            res[k] = decode(self._unpack_sum(self._private_key.raw_decrypt(ct)), self.decimals)
+        return res
+
 # fixed-point encoding, default to 3 decimal places
 def encode(values, decimals=3):
     """float array -> list of python ints (python ints avoid int64 overflow)."""

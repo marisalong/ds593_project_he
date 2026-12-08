@@ -19,7 +19,7 @@ sys.path.insert(0, str(SRC_DIR))
 import collaborator as colab  # noqa: E402
 import data_owner as do  # noqa: E402
 import operations as op  # noqa: E402
-from backends import CKKSBackend, PaillierBackend  # noqa: E402
+from backends import CKKSBackend, PaillierBackend, PaillierPackedBackend  # noqa: E402
 from experiments import DATA_DICT, run_plaintext  # noqa: E402
 from ingestor import download_and_clean_ascincome  # noqa: E402
 from metrics import Measure  # noqa: E402
@@ -45,6 +45,16 @@ CKKS_PARAMS_DEEP = {
     "poly_modulus_degree": 16384,
     "coeff_mod_bit_sizes": (60, 40, 40, 40, 60),
 }
+PAILLIER_DECIMALS = 6  # shared by C and D; 6 because PINCP is in units of $100k (6 -> $0.1)
+
+
+def max_abs_term(dd):
+    """Largest |value| of any term (a column or a product of two) under the data dict bounds."""
+    m = max((max(abs(lo), abs(hi)) for lo, hi in
+             (c.bounds for c in dd.columns.values() if hasattr(c, "bounds"))), default=1)
+    return max(m, 1) ** 2
+
+
 VARIANTS = {
     "A": {
         "description": "CKKS, collaborator computes sums and ciphertext dot products",
@@ -58,8 +68,17 @@ VARIANTS = {
     },
     "paillier": {
         "description": "Paillier (additive only), owner precomputes products",
-        "backend": PaillierBackend, "backend_kwargs": {"key_length": 2048, "decimals": 3},
+        "backend": PaillierBackend, "backend_kwargs": {"key_length": 2048, "decimals": PAILLIER_DECIMALS},
         "backend_type": "paillier", "server_dots": False, "max_rows": 1_000,
+    },
+    # Variant D: same protocol as "paillier" (C), but ~k values per ciphertext.
+    # The collaborator loads it as plain Paillier (backend_type "paillier").
+    "paillier_packed": {
+        "description": "Paillier with slot packing, owner precomputes products",
+        "backend": PaillierPackedBackend,
+        "backend_kwargs": {"key_length": 2048, "decimals": PAILLIER_DECIMALS,
+                           "max_abs": max_abs_term(DATA_DICT), "max_rows": 60_000},
+        "backend_type": "paillier", "server_dots": False, "max_rows": None,
     },
 }
 
