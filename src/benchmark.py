@@ -38,10 +38,17 @@ CKKS_PARAMS = {
     "global_scale": 2 ** 40,
     "batched": True,
 }
+# A finishes corr on the server (n*sxy - sx*sy after the dot products), which needs one
+# more multiplicative level than 8192 / (60, 40, 40, 60) provides; same as experiments.setup_fhe.
+CKKS_PARAMS_DEEP = {
+    **CKKS_PARAMS,
+    "poly_modulus_degree": 16384,
+    "coeff_mod_bit_sizes": (60, 40, 40, 40, 60),
+}
 VARIANTS = {
     "A": {
         "description": "CKKS, collaborator computes sums and ciphertext dot products",
-        "backend": CKKSBackend, "backend_kwargs": CKKS_PARAMS,
+        "backend": CKKSBackend, "backend_kwargs": CKKS_PARAMS_DEEP,
         "backend_type": "ckks", "server_dots": True, "max_rows": None,
     },
     "B": {
@@ -126,7 +133,8 @@ def run_raw(df, qname, q, dd):
         result = run_plaintext(df, q, dd)
     _stage(record, m)
     record["total_latency_s"] = m.seconds
-    record["plain_bytes"] = len(op.required_terms(q, dd)) * len(df) * 8
+    # server_dots=True lists only the raw columns (no precomputed products)
+    record["plain_bytes"] = len(op.required_terms(q, dd, True)) * len(df) * 8
     return record, result
 
 

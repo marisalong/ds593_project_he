@@ -145,10 +145,10 @@ class Collaborator:
         # use precomputed dot products
         else:
             for a, b in dots:
-                stats[f"dot[{a},{b}]"] = self.encrypted_sum(cols, f"{a}*{b}")
+                stats[f"dot[{a},{b}]"] = self.encrypted_sum(cols, op.product_term(a, b))
         for a, b in sum_dots:
             # the dot product is already the sum, we could clean this up (this is only added for correlation)
-            stats[f"sum[{a}*{b}]"] = stats[f"dot[{a},{b}]"]
+            stats[f"sum[{op.product_term(a, b)}]"] = stats[f"dot[{a},{b}]"]
 
         query_stats = op.OPS[query.op].compute(query, self.data_dict, stats, package["n_rows"],
                                                self.backend_type, self.server_dots, centers=package['centers'])
