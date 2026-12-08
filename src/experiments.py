@@ -31,7 +31,7 @@ MEAN_TARGETS = ["PINCP", "AGEP", "WKHP"]
 DATA_DICT = DataDictionary({
     "AGEP": NumericColumn(bounds=(0, 99)),
     "WKHP": NumericColumn(bounds=(0, 99)),
-    "PINCP": NumericColumn(bounds=(-20_000, 2_000_000)),
+    "PINCP": NumericColumn(bounds=(-0.2, 20)),
     "INCOME_BRACKET": CategoricalColumn(levels=(0, 1)),
     "SEX": CategoricalColumn(levels=(1, 2)),
     "MAR": CategoricalColumn(levels=(1, 2, 3, 4, 5)),
@@ -214,7 +214,7 @@ def main():
     Used for testing during developement, not meant to be used
     as complete benchmarking
     """
-    TEST_SIZE = 1000
+    TEST_SIZE = 20000
 
     df = download_and_clean_ascincome(states=['MA'], 
                              year=2018, 
@@ -227,16 +227,16 @@ def main():
     df_sampled = df_processed.sample(n=TEST_SIZE, random_state=42)
 
     queries = [
-                op.Query(op="mean", target="PINCP"),
-               op.Query(op="mean", target="PINCP", by="SEX"),
-               op.Query(op="count", by="SEX"),
-                op.Query(op="corr", x="AGEP", y="WKHP")
+            #     op.Query(op="mean", target="PINCP"),
+            #    op.Query(op="mean", target="PINCP", by="SEX"),
+            #    op.Query(op="count", by="SEX"),
+                op.Query(op="corr", x="AGEP", y="PINCP")
                ]
     for query in queries:
         test0(df_sampled, query)
         test1(df_sampled, query)
         test2(df_sampled, query)
-        test3(df_sampled, query)
+        # test3(df_sampled, query)
 
 if __name__ == "__main__":
     main()
