@@ -3,9 +3,10 @@ data_owner.py
 """
 import pandas as pd
 import tenseal as ts
-
+import numpy as np
 import operations as op
 import schema as sch
+from backends import encode_center
 
 class DataOwner:
     """
@@ -13,10 +14,11 @@ class DataOwner:
 
     The encryption scheme is chosen and constructed in the backend
     """
-    def __init__(self, data_dict, backend, server_dots=True):
+    def __init__(self, data_dict, backend, server_dots=True, send_centers=False):
         self.data_dict = data_dict
         self.backend = backend
         self.server_dots = server_dots
+        self.send_centers = send_centers
         self.shared_cols = None # keeps track of shared columns if they need to be precomputed for the colaborator
         if self.server_dots and not backend.supports_server_dots:
             raise ValueError(
@@ -51,7 +53,14 @@ class DataOwner:
         self.shared_cols = {term: op.derived_values(df, term) for term in terms}
         encrypted_cols = {term: self.backend.encrypt_column(values) for term, values in self.shared_cols.items()}
 
-        return {"n_rows": len(df), "columns": encrypted_cols}
+        centers = None
+        if query.op == "corr" and self.send_centers:
+            centers = (
+                encode_center(df[query.x].mean()),
+                encode_center(df[query.y].mean())
+            )
+        
+        return {"n_rows": len(df), "columns": encrypted_cols, "centers": centers}
 
     def decrypt(self, encrypted_stats):
         """

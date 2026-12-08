@@ -242,9 +242,9 @@ class CorrOp:
         elif backend_type == "paillier" and centers is not None:
             print('Paillier approximation')
             cx, cy = centers # plaintext to allow for multiplication
-            numerator = n * sxy - (cx * sy + cy * sx - cx * cy)
-            vx = n * sxx - (2 * cx * sx - cx * cx)
-            vy = n * syy - (2 * cy * sy - cy * cy)
+            numerator = n * sxy - (cx * sy + cy * sx - n * cx * cy)
+            vx = n * sxx - (2 * cx * sx - n * cx * cx)
+            vy = n * syy - (2 * cy * sy - n * cy * cy)
         else:
             # finish the calculation in finalize
             return {

@@ -99,6 +99,9 @@ def encode(values, decimals=3):
     scale = 10 ** decimals
     return [int(v) for v in np.rint(np.asarray(values, dtype=float) * scale)]
 
+def encode_center(values, decimals=3):
+    scale = 10 ** decimals
+    return float(np.mean(values) * scale)
 
 def decode(value, decimals=3):
     """decrypted integer sum -> float"""
