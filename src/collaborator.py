@@ -59,7 +59,7 @@ class Collaborator:
         """
         chunks = cols[t] if t is not None else cols
         if self.backend_type == "paillier":
-            enc = self._sum_paillier(chunks, debug)
+            enc = self._sum_paillier(chunks)
         elif self.backend_type == "ckks":
             enc = self._sum_ckks(chunks)
         return enc
