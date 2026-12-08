@@ -83,8 +83,12 @@ def download_and_clean_ascincome(states, year, horizon, features, min_age, weigh
     # create target (50k)
     data["income_over_50k"] = (data["PINCP"] > 50_000).astype("int8")
 
+
     if weighted_columns:
         data = create_weighted_columns(data, features)
+
+    # normalize PINCP_norm
+    data["PINCP"] = data["PINCP"] / 100_000
 
     for column in set(features) - {"PWGTP", "PINCP"}:
         data[f"{column}_weighted_sum"] = (
