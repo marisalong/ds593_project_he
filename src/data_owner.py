@@ -48,7 +48,6 @@ class DataOwner:
         else:
             self.validate(query)
             terms = op.required_terms(query, self.data_dict, self.server_dots)
-            print(f'SEVER DOTS IS {self.server_dots}')
         self.shared_cols = {term: op.derived_values(df, term) for term in terms}
         encrypted_cols = {term: self.backend.encrypt_column(values) for term, values in self.shared_cols.items()}
 
@@ -69,13 +68,8 @@ class DataOwner:
         no collaborator-supplied code is executed.
         """
         q = op.Query.from_dict(result["query"])
-        # TODO: implement validate terms to make sure that we got
-        # back from as the query something consistent with what we shared
         op.validate_query(q, self.data_dict)
         stats = self.decrypt(result["stats"])
-        print('STATS')
-        print(stats)
-        input()
-        # For each operation, there is a different "finalize" step that performs any post-processing.
+        # For each operation, there is a different post-processing step
         rows = op.OPS[q.op].finalize(q, self.data_dict, stats, n, self.server_dots)
         return pd.DataFrame(rows, columns=["query", "target", "group", 'level', 'value'])

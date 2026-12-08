@@ -82,9 +82,8 @@ def _ser(v, backend_type):
     if backend_type == "paillier":
         try:
             return v.ciphertext(), v.exponent
-        except AttributeError:
-            print(v)
-            input()
+        except AttributeError as e:
+            print(f'Attribute Error on line 86 of operations.py: {e}')
             return v
     return v
     
@@ -121,11 +120,9 @@ class MeanOp:
         out = {}
         for k, v in stats.items():
             try:
-                print(f'now printing {k}')
-                input()
                 out.update({k: _ser(v, backend_type)})
             except AttributeError as e:
-                print(f'Skipping {k}, {e}')
+                print(f'Skipping {k}, Attribute Error on line 125 of operations.py: {e}')
         for g in sch._group_terms(q, dd):
             if g is None:
                 out["mean"] = _ser((stats[f"sum[{q.target}]"] * (1.0 / n)), backend_type)
@@ -176,7 +173,7 @@ class CountOp:
         out = {}
         for g in sch._group_terms(q, dd):  # needs dd, see below
             if g is not None:
-                out[f"sum[{g}]"] = stats[f"sum[{g}]"].serialize()
+                out[f"sum[{g}]"] = _ser(stats[f"sum[{g}]"], backend_type)
         return out
 
     @staticmethod
@@ -241,27 +238,25 @@ class CorrOp:
             numerator = n * sxy - sx * sy
             vx = n * sxx - sx * sx
             vy = n * syy - sy * sy
-            return { "numerator": numerator.serialize(),
-                        "vx": vx.serialize(),
-                        "vy": vy.serialize()
-                    }
         # approximation based on centers
         elif backend_type == "paillier" and centers is not None:
+            print('Paillier approximation')
             cx, cy = centers # plaintext to allow for multiplication
             numerator = n * sxy - (cx * sy + cy * sx - cx * cy)
             vx = n * sxx - (2 * cx * sx - cx * cx)
             vy = n * syy - (2 * cy * sy - cy * cy)
-            return { "numerator": numerator,
-                        "vx": vx,
-                        "vy": vy
-                    }
-        # finish the calculation in finalize
-        return {
-            "sx": _ser(sx, backend_type),
-            "sxx": _ser(sxx, backend_type),
-            "sy": _ser(sy, backend_type),
-            "syy": _ser(syy, backend_type),
-            "sxy": _ser(sxy, backend_type)
+        else:
+            # finish the calculation in finalize
+            return {
+                "sx": _ser(sx, backend_type),
+                "sxx": _ser(sxx, backend_type),
+                "sy": _ser(sy, backend_type),
+                "syy": _ser(syy, backend_type),
+                "sxy": _ser(sxy, backend_type)
+            }
+        return { "numerator": _ser(numerator, backend_type),
+                    "vx": _ser(vx, backend_type),
+                    "vy": _ser(vy, backend_type)
         }
         
     @staticmethod
@@ -276,6 +271,8 @@ class CorrOp:
             vx = n * stats['sxx'] - stats['sx'] * stats['sx']
             vy = n * stats['syy'] - stats['sy'] * stats['sy']
 
+        # avoiding dividing by zero
+        # or creating artificially large values when dividing by a too small a number
         tolerance = 1e-6
 
         val = (
@@ -304,13 +301,6 @@ def validate_query(q, dd, server_dots=None):
     if q.op not in OPS:
         raise ValueError(f"unsupported op: {q.op}. Allowed: {sorted(OPS)}")
     OPS[q.op].validate(q, dd, server_dots)
-
-def validate_terms():
-    """
-    in finalize, validate that all of the query terms were shared with the server
-    """
-    #TODO not implemented yet 
-    pass
 
 def required_terms(q, dd, server_dots):
     """

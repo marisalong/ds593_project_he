@@ -1,7 +1,7 @@
 """
 backends.py
 
-    scheme                  short name, e.g. "ckks"
+    scheme                  short name, e.g. "ckks" or "paillier"
     supports_server_dots    True if the server can multiply two ciphertexts
     public_context()        bytes the collaborator needs (no secret key)
     encrypt_column(values)  np.ndarray of floats -> list of serialisable ciphertexts
@@ -12,8 +12,6 @@ import json
 import numpy as np
 import tenseal as ts
 from phe import paillier, util
-
-# import encoding
 
 
 class CKKSBackend:
@@ -52,16 +50,9 @@ class CKKSBackend:
         ]
 
     def decrypt(self, encrypted_stats):
-        # if self.batched:
         return {k: ts.ckks_vector_from(self.context, b).decrypt()[0]
                 for k, b in encrypted_stats.items()}
-        # return { k: [
-        #         ts.ckks_vector_from(self.context, b).decrypt()[0]
-        #         for b in ciphertexts
-        #     ] for k, ciphertexts in encrypted_stats.items()}
 
-
-## TODO: add implementation
 class PaillierBackend:
     """
     Additive-only, integer-only, so:
