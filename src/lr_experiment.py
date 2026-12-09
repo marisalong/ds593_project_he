@@ -324,6 +324,8 @@ def run_he_variant(df, variant, test_size, seed):
     def stage(name, m):
         rec[f"{name}_s"] = m.seconds
         rec[f"{name}_peak_rss_mib"] = m.peak_rss / 2 ** 20
+        rec[f"{name}_mean_rss_mib"] = m.mean_rss / 2 ** 20  # mean within this stage of this run
+        rec[f"{name}_peak_rss_increase_mib"] = (m.peak_rss - m.base_rss) / 2 ** 20
 
     with Measure("init") as m:
         backend = cfg["backend"](**cfg["backend_kwargs"])
