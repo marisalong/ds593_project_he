@@ -156,19 +156,23 @@ class PaillierPackedBackend:
             out.append((ct, 0))
         return out
 
-    def _unpack_sum(self, m):
-        """Decrypted packed integer -> sum of its signed slots."""
+    def unpack_slots(self, m):
+        """Decrypted packed integer -> list of its signed slot values (slot 0 first)."""
         n = self.public_key.n
         if m > n // 2:  # the packed value itself is negative
             m -= n
-        mask, half, total = (1 << self.slot_bits) - 1, 1 << (self.slot_bits - 1), 0
+        mask, half, out = (1 << self.slot_bits) - 1, 1 << (self.slot_bits - 1), []
         for _ in range(self.slots):
             s = m & mask
             if s >= half:
                 s -= 1 << self.slot_bits
-            total += s
+            out.append(s)
             m = (m - s) >> self.slot_bits
-        return total
+        return out
+
+    def _unpack_sum(self, m):
+        """Decrypted packed integer -> sum of its signed slots."""
+        return sum(self.unpack_slots(m))
 
     def decrypt(self, encrypted_stats):
         res = {}

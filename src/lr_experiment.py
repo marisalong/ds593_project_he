@@ -22,7 +22,7 @@ import tenseal as ts  # noqa: E402
 from phe import paillier  # noqa: E402
 
 import schema as sch  # noqa: E402
-from backends import decode  # noqa: E402
+from backends import PaillierPackedBackend, decode  # noqa: E402
 from benchmark import VARIANTS as HE_CONFIGS, ct_nbytes, package_nbytes  # noqa: E402
 from collaborator import Collaborator  # noqa: E402
 from ingestor import download_and_clean_ascincome  # noqa: E402
@@ -42,18 +42,18 @@ NUMERIC = ["AGEP", "WKHP"]
 # Op kinds, cheapest to hardest:
 #   linear    - sums of ciphertexts, ciphertext x plaintext constant, constant +/- ciphertext
 #               (works in CKKS and Paillier)
-#   ct_mult   - ciphertext x ciphertext: CKKS only (variant A); in B / Paillier the
+#   ct_mult   - ciphertext x ciphertext: CKKS only (variant A); in B / Paillier (C, D) the
 #               owner precomputes the product and encrypts it as an extra term
 #   compare   - threshold: impossible on ciphertexts in all variants; owner precomputes
 #
 # "collab" = collaborator computes it on ciphertexts, "owner" = owner precomputes it
 OP_SUPPORT = {
-    #              A (CKKS mult)  B (CKKS sum-only)  Paillier
-    "linear":     ("collab",      "collab",          "collab"),
-    "ct_mult":    ("collab",      "owner",           "owner"),
-    "compare":    ("owner",       "owner",           "owner"),
+    #              A (CKKS mult)  B (CKKS sum-only)  C (Paillier)  D (Paillier packed)
+    "linear":     ("collab",      "collab",          "collab",     "collab"),
+    "ct_mult":    ("collab",      "owner",           "owner",      "owner"),
+    "compare":    ("owner",       "owner",           "owner",      "owner"),
 }
-VARIANTS = ("A", "B", "paillier")
+VARIANTS = ("A", "B", "paillier", "paillier_packed")
 
 SCHL_TERMS = tuple(f"SCHL=={k}" for k in range(1, 25))
 BACHELOR_LEVELS = range(21, 25)
@@ -164,9 +164,10 @@ def feature_spec():
     """Table of features and which HE operation each needs, per variant."""
     rows = []
     for f in FEATURES:
-        a, b, p = OP_SUPPORT[f.op]
+        a, b, p, pp = OP_SUPPORT[f.op]
         rows.append({"feature": f.name, "he_op": f.op, "recipe": f.recipe,
-                     "variant_A": a, "variant_B": b, "paillier": p, "note": f.note})
+                     "variant_A": a, "variant_B": b, "paillier": p, "paillier_packed": pp,
+                     "note": f.note})
     return pd.DataFrame(rows)
 
 
@@ -265,10 +266,35 @@ class _PaillierOps:
         return [(x.ciphertext(), x.exponent) for x in a]
 
 
+class _PackedPaillierOps(_PaillierOps):
+    """
+    Variant D: each ciphertext holds `slots` rows of `slot_bits` bits (PaillierPackedBackend).
+    All columns are packed the same way, so slot j of every column is the same row and the
+    element-wise ops above work slot by slot (x * k scales every slot, x + y adds slot by slot).
+    Only add_plain differs: the constant has to be added to every slot, not just to slot 0.
+    """
+    def __init__(self, public_key, decimals, slot_bits, slots):
+        super().__init__(public_key, decimals)
+        k = round(1 * self.scale)
+        self._one = sum(k << (slot_bits * j) for j in range(slots))  # 1.0 in every slot
+
+    def add_plain(self, a, k):
+        if int(k) != k:
+            raise ValueError("packed Paillier plaintext constants must be integers")
+        n = self.public_key.n
+        const = paillier.EncryptedNumber(  # g^m with r = 1: a plaintext, not a secret
+            self.public_key, self.public_key.raw_encrypt((int(k) * self._one) % n, r_value=1), 0)
+        return [x + const for x in a]
+
+
 def owner_package(df, variant, backend):
     terms = owner_terms(variant)
-    return {"n_rows": len(df),
-            "columns": {t: backend.encrypt_column(owner_values(df, t)) for t in terms}}
+    package = {"n_rows": len(df),
+               "columns": {t: backend.encrypt_column(owner_values(df, t)) for t in terms}}
+    if isinstance(backend, PaillierPackedBackend):
+        # the slot layout is public: the collaborator needs it to add constants to every slot
+        package["layout"] = {"slot_bits": backend.slot_bits, "slots": backend.slots}
+    return package
 
 
 def collaborator_features(public_context, package, variant):
@@ -284,6 +310,9 @@ def collaborator_features(public_context, package, variant):
     cols = collab.load_columns(package, needed)
     if cfg["backend_type"] == "ckks":
         ops = _CKKSOps(collab.context)
+    elif "layout" in package:
+        ops = _PackedPaillierOps(collab.context, cfg["backend_kwargs"]["decimals"],
+                                 **package["layout"])
     else:
         ops = _PaillierOps(collab.context, cfg["backend_kwargs"]["decimals"])
 
@@ -303,11 +332,15 @@ def owner_decrypt(backend, enc_features, n):
     for name, cts in enc_features.items():
         if backend.scheme == "ckks":
             vals = [v for b in cts for v in ts.ckks_vector_from(backend.context, b).decrypt()]
+        elif backend.scheme == "paillier_packed":
+            # one packed integer per `slots` rows; unused slots of the last one are dropped below
+            vals = [decode(s, backend.decimals) for c, e in cts
+                    for s in backend.unpack_slots(backend._private_key.raw_decrypt(c))]
         else:
             vals = [decode(backend._private_key.decrypt(
                         paillier.EncryptedNumber(backend.public_key, c, e)), backend.decimals)
                     for c, e in cts]
-        out[name] = np.asarray(vals[:n], dtype=float)  # drop CKKS zero padding
+        out[name] = np.asarray(vals[:n], dtype=float)  # drop CKKS / packed-slot padding
     return pd.DataFrame(out)[FEATURE_NAMES]
 
 
