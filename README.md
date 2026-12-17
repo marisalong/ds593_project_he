@@ -141,12 +141,10 @@ To extend the work done in this project, there are three avenues we recommend.
 
 3. A final extension would be to create a query evaluation system that collaborators could use to estimate the runtime and check the feasibility of custom queries. 
 
-
 ## License
 This project uses:
-- [TenSEAL](https://github.com/OpenMined/TenSEAL) (licensed under Apache 2.0) for homomorphic encryption operations on tensors.
-- [python-paillier](https://github.com/data61/python-paillier) (`phe`), developed by CSIRO's Data61 and licensed under GPLv3.
-
+- [TenSEAL](https://github.com/OpenMined/TenSEAL), licensed under Apache 2.0
+- [python-paillier](https://github.com/data61/python-paillier), developed by CSIRO's Data61 and licensed under GPLv3
 
 ## AI Usage Statement
 Due to the short timeline for this project, we used Claude to assist with the implementation of this project. Please see the table below for a record of our chats and reasons for each.
@@ -154,4 +152,3 @@ Due to the short timeline for this project, we used Claude to assist with the im
 |--|--|--|
 | Adjusting the implementation of Op classes to be flexible for different experiments | Iterating more quickly on an idea | https://claude.ai/share/7c55b8b1-0e78-4315-bea4-abbb5f0f4804 |
 | Code refactor to split code by responsibility | Cleaning existing code quickly | https://claude.ai/share/d9c256bb-1f5e-4808-bccb-3dcce95e5778 |
-
