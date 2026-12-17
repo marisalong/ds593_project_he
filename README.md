@@ -72,6 +72,12 @@ pip install -r requirements.txt
 pip install gmpy2
 ```
 
+## Dataset
+
+We used the ASCIncome dataset to evaluate our framework, which can be found here:
+- [ASC Income Dataset](https://fairlearn.org/main/user_guide/datasets/acs_income.html)
+
+
 ## Example
 
 To run a simple example using the experiment helper methods from experiments.py, please see the following code snippet:
