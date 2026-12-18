@@ -1,9 +1,3 @@
----
-noteId: "47a56140fa7e11f19bfd1f4f82c493d8"
-tags: []
-
----
-
 # SECRT: Statistical Encrypted Computation for Research Teams
 
 This repo captures our prototype of SECRT, which was developed as a semester project for Boston University's DS 593: Privacy Conscious Systems. The goal of SECRT is to increase the collaborative capacity of research teams by providing a framework that gives data owners predictable and repeatable pre- and post-processing tasks, while outsourcing computation to the collaborator. 
