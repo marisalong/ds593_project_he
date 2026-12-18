@@ -79,7 +79,12 @@ We used the ACSIncome dataset to evaluate our framework, which can be found here
 
 ## Example
 
-To run a simple example using the experiment helper methods from experiments.py, please see the following code snippet:
+To run a simple example using the experiment helper methods from experiments.py, please see the following code snippet.
+
+Ensure that you are within the src/ directory when running the sample below.
+```bash
+cd src
+```
 
 ```python
 import experiments as ex
@@ -110,8 +115,10 @@ response = collaborator.compute(package, query)
 print(owner.finalize_result(response, n=len(df)))
 
 # Compare with the plaintext ground truth
-print(ex.run_plaintext(df, query, ex.DATA_DICT))
+print(ex.run_plaintext(df, query, ex.DATA_DICT))exit
 ```
+
+You may experiment with running different queries under different configurations (server_dots=True or False, different backends and backend parameters) by changing query or setup lines in the sample above. Please see [src/experiments.py](./src/experiments.py) for other simple examples.
 
 
 ## Evaluation
