@@ -1,12 +1,18 @@
+---
+noteId: "47a56140fa7e11f19bfd1f4f82c493d8"
+tags: []
+
+---
+
 # SECRT: Statistical Encrypted Computation for Research Teams
 
-This repo captures our prototype of SECRT, which was developed as a semester project for Boston University's DS 593: Privacy Concious Systems. The goal of SECRT is to increase the collaborative capacity of research teams by providing a framework that gives data owners predictiable and repeatable pre- and post-processing tasks, while outsourcing computation to the collaborator. 
+This repo captures our prototype of SECRT, which was developed as a semester project for Boston University's DS 593: Privacy Conscious Systems. The goal of SECRT is to increase the collaborative capacity of research teams by providing a framework that gives data owners predictable and repeatable pre- and post-processing tasks, while outsourcing computation to the collaborator. 
 
 ## How it works
 
-(#todo: insert the image of our pipeline)
+![SECRT pipeline](plots/architecture.png)
 
-1. **Recieve Query:** The collaborator defines a query from the list of accepted operations.
+1. **Receive Query:** The collaborator defines a query from the list of accepted operations.
 2. **Initialize Backend:** Based on the operations required by the query and any memory constraint, the data owner initializes the backend with Paillier or CKKS and shares the public context with the collaborator.
 3. **Package:** the owner encrypts the terms the collaborator may need and sends the ciphertexts, term count, and optionally the centers (means).
 4. **Compute:** the collaborator evaluates sums and dot products under encryption and returns encrypted sufficient statistics along with the query spec.
@@ -51,10 +57,9 @@ All code needed to replicate our experiments or to write your own can be found i
 | `collaborator.py` | `Collaborator`: encrypted computation |
 | `benchmark.py` | Benchmarking code |
 | `experiments.py` | Experiments defined specifically for debugging during development |
-| `ingestor.py` | Ingestion and cleaning for the ASCIncome dataset |
-| `experiments.py` | Experiments defined specifically for debugging during development |
+| `ingestor.py` | Ingestion and cleaning for the ACSIncome dataset |
 | `metrics.py` | Class used to wrap sections of the code to measure latency and memory |
-| `lr_experiment.py` | Logisitc Regression experiment, needs further iteration  |
+| `lr_experiment.py` | Logistic Regression experiment, needs further iteration  |
 
 ## Installation
 
@@ -74,8 +79,8 @@ pip install gmpy2
 
 ## Dataset
 
-We used the ASCIncome dataset to evaluate our framework, which can be found here:
-- [ASC Income Dataset](https://fairlearn.org/main/user_guide/datasets/acs_income.html)
+We used the ACSIncome dataset to evaluate our framework, which can be found here:
+- [ACS Income Dataset](https://fairlearn.org/main/user_guide/datasets/acs_income.html)
 
 
 ## Example
@@ -117,11 +122,66 @@ print(ex.run_plaintext(df, query, ex.DATA_DICT))
 
 ## Evaluation
 
-To run the evaluation please run the following command:
+We benchmark the 9 queries below on every variant against a plaintext baseline, on random samples of 1k, 2k, 5k, 10k and 20k rows and on the full dataset (57,513 rows), and record latency per stage, peak memory, communication size and error vs. plaintext.
+
+| Query | Description |
+|---|---|
+| `count_by_SEX` | number of people of each sex |
+| `count_by_INCOME_BRACKET` | number of people with income ≤ $50k and > $50k |
+| `mean_AGEP` | average age |
+| `mean_PINCP` | average personal income |
+| `mean_PINCP_by_SEX` | average income for each sex |
+| `mean_WKHP_by_MAR` | average weekly work hours for each marital status |
+| `corr_AGEP_WKHP` | age vs. weekly work hours |
+| `corr_AGEP_PINCP` | age vs. income |
+| `corr_WKHP_SEX==1` | weekly work hours vs. being male |
+
+### Results used in the report
+
+`results/final/` holds the exact runs behind every table and figure in our report (run on 2026-12-08; `run.log` is the console log). Each `*_runs.csv` has one row per run (latency per stage, memory, bytes, error), and each `*_values.csv` has every decrypted statistic next to its plaintext value.
+
+To rebuild the tables and figures, open and run `results_summary.ipynb`. It reads `results/final/` and saves the figures to `plots/final/`.
+
+### Reproducing the experiments
+
+First download the ACS data (Massachusetts, 2018) once. This writes to `data/` in the repo root:
 
 ```bash
-
+python -c "import sys; sys.path.insert(0, 'src'); from ingestor import download_and_clean_ascincome as d; d(states=['MA'], year=2018, horizon='1-Year', features='all', min_age=18, download=True)"
 ```
+
+Then run the five steps below from the repo root. Every call also runs the plaintext baseline, and `--isolate` starts each run in a fresh process so that memory does not carry over between runs. C (Paillier without packing) is very slow, so we only run it up to 5k rows. The whole batch takes about 1 hour 40 minutes on a laptop, and more than half of that is C.
+
+```bash
+OUT=results/my_run   # use a new folder; do not write into results/final
+
+# 1. plaintext + A + B: 1k, 2k, 5k, 10k, 20k and all rows, 3 repeats (~30 min)
+python src/benchmark.py --isolate --variants A B --repeats 3 --out-dir $OUT --tag ckks
+
+# 2. D: 1k-20k rows, 3 repeats (~12 min)
+python src/benchmark.py --isolate --variants paillier_packed --rows 1000 2000 5000 10000 20000 \
+    --repeats 3 --out-dir $OUT --tag D
+
+# 3. D: all rows, 1 run (~5 min)
+python src/benchmark.py --isolate --variants paillier_packed --rows 57513 --repeats 1 \
+    --out-dir $OUT --tag D_full
+
+# 4. C: 1k and 2k rows, 3 repeats (~35 min)
+python src/benchmark.py --isolate --variants paillier --rows 1000 2000 --repeats 3 \
+    --paillier-max-rows 2000 --out-dir $OUT --tag C
+
+# 5. C: 5k rows, 1 run (~20 min)
+python src/benchmark.py --isolate --variants paillier --rows 5000 --repeats 1 \
+    --paillier-max-rows 5000 --out-dir $OUT --tag C_5000
+```
+
+To plot your own runs, set `RES = Path("results/my_run")` in the first cell of `results_summary.ipynb`. Timings depend on the machine, so expect different latencies but the same errors and sizes.
+
+Note on versions: the `git_commit` column in `results/final` says `2fbbfdd`, because the benchmark script was not yet committed when we ran it. That script was committed right after the run, in `d69bed7`. Later commits change only the logistic regression code and how `PaillierPackedBackend` unpacks its slots (same output), so the current code runs the same experiment.
+
+### Summary of results
+
+All four variants match plaintext closely: the worst relative error is 1e-4 for A, 2e-7 for B and 6e-9 for C and D, and packing (D) returns exactly the same values as C. Packing makes Paillier 33–44× faster, which makes D the fastest variant at 1k rows, though B is still much faster on the full dataset (0.6–3 s vs. 8.5–84 s per query).
 
 ## Limitations
 
@@ -135,7 +195,7 @@ To run the evaluation please run the following command:
 
 To extend the work done in this project, there are three avenues we recommend.
 
-1. To protect against output and package privacy, we recommend implementing phase two of SECRT, which uses differential privacy (DP) to mask exact results from each collaborator query. Implementing DP would also include setting performing a sensitivity analysis for each query, which would then be deducted from that collaborator’s privacy budget for the requested columns. This would reduce re-indentification risk associated with reconstruction attacks.
+1. To protect against output and package privacy, we recommend implementing phase two of SECRT, which uses differential privacy (DP) to mask exact results from each collaborator query. Implementing DP would also include performing a sensitivity analysis for each query, which would then be deducted from that collaborator’s privacy budget for the requested columns. This would reduce re-identification risk associated with reconstruction attacks.
 
 2. Our current system does not allow for much collaborator flexibility with the queries they run, which is limiting in an exploratory research environment. To increase flexibility, we recommend creating computation units that can be combined to compose a query. These units would still inform the data owner of the multiplicative depth and post-processing required to perform a composed query.
 
@@ -147,8 +207,12 @@ This project uses:
 - [python-paillier](https://github.com/data61/python-paillier), developed by CSIRO's Data61 and licensed under GPLv3
 
 ## AI Usage Statement
-Due to the short timeline for this project, we used Claude to assist with the implementation of this project. Please see the table below for a record of our chats and reasons for each.
+Due to the short timeline for this project, we used Claude to assist with the implementation of this project. Please see the table below for a record of our chats and reasons for each. Sessions run in Claude Code (inside VS Code) have no share links, so we exported them as Markdown files to a [shared Google Drive folder](https://drive.google.com/drive/folders/1prr44t63h8GcQbBbwwGzNWxV9k9DWZ7x?usp=share_link); the Link column gives the file name in that folder.
+
 | Chat Summary | Reason | Link |
 |--|--|--|
 | Adjusting the implementation of Op classes to be flexible for different experiments | Iterating more quickly on an idea | https://claude.ai/share/7c55b8b1-0e78-4315-bea4-abbb5f0f4804 |
 | Code refactor to split code by responsibility | Cleaning existing code quickly | https://claude.ai/share/d9c256bb-1f5e-4808-bccb-3dcce95e5778 |
+| Understanding the project plan and the evaluation tasks, and setting up git branches | Getting started on the evaluation work quickly | [`2026-12-03_055e95ea.md`](https://drive.google.com/drive/folders/1prr44t63h8GcQbBbwwGzNWxV9k9DWZ7x?usp=share_link) |
+| Benchmark script and Variant A baseline, merging branches, and planning the logistic regression features | Building the evaluation code and coordinating merges quickly | [`2026-12-03_5e0c0245.md`](https://drive.google.com/drive/folders/1prr44t63h8GcQbBbwwGzNWxV9k9DWZ7x?usp=share_link) |
+| Explaining the CKKS `global_scale` parameter | Understanding a library parameter | [`2026-12-09_a4837d0f.md`](https://drive.google.com/drive/folders/1prr44t63h8GcQbBbwwGzNWxV9k9DWZ7x?usp=share_link) |

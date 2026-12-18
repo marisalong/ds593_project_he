@@ -224,3 +224,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# macOS
+.DS_Store
+
+# keep the experiment results used in the report (ignored above by *.csv / *.log)
+!results/final/*.csv
+!results/final/run.log
+
+# Claude Code session logs (shared via Google Drive instead)
+ai_logs/
